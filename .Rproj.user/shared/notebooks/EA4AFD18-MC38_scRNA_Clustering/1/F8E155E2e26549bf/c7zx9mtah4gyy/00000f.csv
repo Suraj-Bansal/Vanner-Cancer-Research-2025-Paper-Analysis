@@ -1,0 +1,569 @@
+"2","Loading required package: SeuratObject
+"
+"2","Warning:"
+"2"," package ‘SeuratObject’ was built under R version 4.4.3
+"
+"2","Loading required package: sp
+"
+"2","Warning:"
+"2"," package ‘sp’ was built under R version 4.4.2
+"
+"2","
+Attaching package: ‘SeuratObject’
+
+"
+"2","The following objects are masked from ‘package:base’:
+
+    intersect, t
+
+"
+"0","libraries <- c(""Seurat"", ""dplyr"", ""SeuratDisk"", ""SeuratObject"", ""sctransform"", ""data.table"", ""reticulate"", ""stringr"", ""janitor"", ""tibble"", ""tidyr"", ""ggplot2"", "
+"0","               ""babelgene"", ""tensorflow"", ""presto"", ""miloR"", ""corrplot"", ""RColorBrewer"", ""tensorflow"", ""ggpubr"", ""ggbeeswarm"", ""GSVA"", ""AUCell"", ""symphony"","
+"0","               ""SingleCellExperiment"", ""cellassign"", ""scran"", ""scatter"", ""presto"", ""DEseq2"", ""fgsea"")"
+"0",""
+"0","lapply(libraries, require, character.only=TRUE)"
+"2","Loading required package: Seurat
+"
+"2","Warning: package ‘Seurat’ was built under R version 4.4.3"
+"2","Registered S3 method overwritten by 'data.table':
+  method           from
+  print.data.table     
+"
+"2","Registered S3 method overwritten by 'htmlwidgets':
+  method           from         
+  print.htmlwidget tools:rstudio
+"
+"2","Loading required package: dplyr
+"
+"2","
+Attaching package: ‘dplyr’
+
+"
+"2","The following objects are masked from ‘package:stats’:
+
+    filter, lag
+
+"
+"2","The following objects are masked from ‘package:base’:
+
+    intersect, setdiff, setequal, union
+
+"
+"2","Loading required package: SeuratDisk
+"
+"2","Registered S3 method overwritten by 'SeuratDisk':
+  method            from  
+  as.sparse.H5Group Seurat
+"
+"2","Loading required package: sctransform
+"
+"2","Warning: package ‘sctransform’ was built under R version 4.4.3"
+"2","Loading required package: data.table
+"
+"2","Warning: package ‘data.table’ was built under R version 4.4.3"
+"2","data.table 1.17.8 using 10 threads (see ?getDTthreads).  "
+"2","Latest news: r-datatable.com
+"
+"2","
+Attaching package: ‘data.table’
+
+"
+"2","The following objects are masked from ‘package:dplyr’:
+
+    between, first, last
+
+"
+"2","Loading required package: reticulate
+"
+"2","Warning: package ‘reticulate’ was built under R version 4.4.3"
+"2","Loading required package: stringr
+"
+"2","Warning: package ‘stringr’ was built under R version 4.4.3"
+"2","Loading required package: janitor
+"
+"2","Warning: package ‘janitor’ was built under R version 4.4.2"
+"2","
+Attaching package: ‘janitor’
+
+"
+"2","The following objects are masked from ‘package:stats’:
+
+    chisq.test, fisher.test
+
+"
+"2","Loading required package: tibble
+"
+"2","Warning: package ‘tibble’ was built under R version 4.4.3"
+"2","Loading required package: tidyr
+"
+"2","Loading required package: ggplot2
+"
+"2","Warning: package ‘ggplot2’ was built under R version 4.4.3"
+"2","Loading required package: babelgene
+"
+"2","Loading required package: tensorflow
+"
+"2","Loading required package: presto
+"
+"2","Loading required package: Rcpp
+"
+"2","Warning: package ‘Rcpp’ was built under R version 4.4.2"
+"2","Loading required package: miloR
+"
+"2","Warning: there is no package called ‘miloR’"
+"2","Loading required package: corrplot
+"
+"2","corrplot 0.95 loaded
+"
+"2","Loading required package: RColorBrewer
+"
+"2","Loading required package: ggpubr
+"
+"2","Warning: package ‘ggpubr’ was built under R version 4.4.3"
+"2","Loading required package: ggbeeswarm
+"
+"2","Loading required package: GSVA
+"
+"2","Loading required package: AUCell
+"
+"2","Loading required package: symphony
+"
+"2","
+Attaching package: ‘symphony’
+
+"
+"2","The following object is masked from ‘package:tensorflow’:
+
+    evaluate
+
+"
+"2","Loading required package: SingleCellExperiment
+"
+"2","Loading required package: SummarizedExperiment
+"
+"2","Loading required package: MatrixGenerics
+"
+"2","Loading required package: matrixStats
+"
+"2","Warning: package ‘matrixStats’ was built under R version 4.4.2"
+"2","
+Attaching package: ‘matrixStats’
+
+"
+"2","The following object is masked from ‘package:dplyr’:
+
+    count
+
+"
+"2","
+Attaching package: ‘MatrixGenerics’
+
+"
+"2","The following objects are masked from ‘package:matrixStats’:
+
+    colAlls, colAnyNAs, colAnys, colAvgsPerRowSet, colCollapse, colCounts, colCummaxs, colCummins,
+    colCumprods, colCumsums, colDiffs, colIQRDiffs, colIQRs, colLogSumExps, colMadDiffs, colMads, colMaxs,
+    colMeans2, colMedians, colMins, colOrderStats, colProds, colQuantiles, colRanges, colRanks, colSdDiffs,
+    colSds, colSums2, colTabulates, colVarDiffs, colVars, colWeightedMads, colWeightedMeans,
+    colWeightedMedians, colWeightedSds, colWeightedVars, rowAlls, rowAnyNAs, rowAnys, rowAvgsPerColSet,
+    rowCollapse, rowCounts, rowCummaxs, rowCummins, rowCumprods, rowCumsums, rowDiffs, rowIQRDiffs,
+    rowIQRs, rowLogSumExps, rowMadDiffs, rowMads, rowMaxs, rowMeans2, rowMedians, rowMins, rowOrderStats,
+    rowProds, rowQuantiles, rowRanges, rowRanks, rowSdDiffs, rowSds, rowSums2, rowTabulates, rowVarDiffs,
+    rowVars, rowWeightedMads, rowWeightedMeans, rowWeightedMedians, rowWeightedSds, rowWeightedVars
+
+"
+"2","Loading required package: GenomicRanges
+"
+"2","Loading required package: stats4
+"
+"2","Loading required package: BiocGenerics
+"
+"2","
+Attaching package: ‘BiocGenerics’
+
+"
+"2","The following object is masked from ‘package:babelgene’:
+
+    species
+
+"
+"2","The following objects are masked from ‘package:dplyr’:
+
+    combine, intersect, setdiff, union
+
+"
+"2","The following object is masked from ‘package:SeuratObject’:
+
+    intersect
+
+"
+"2","The following objects are masked from ‘package:stats’:
+
+    IQR, mad, sd, var, xtabs
+
+"
+"2","The following objects are masked from ‘package:base’:
+
+    anyDuplicated, aperm, append, as.data.frame, basename, cbind, colnames, dirname, do.call, duplicated,
+    eval, evalq, Filter, Find, get, grep, grepl, intersect, is.unsorted, lapply, Map, mapply, match, mget,
+    order, paste, pmax, pmax.int, pmin, pmin.int, Position, rank, rbind, Reduce, rownames, sapply, setdiff,
+    table, tapply, union, unique, unsplit, which.max, which.min
+
+"
+"2","Loading required package: S4Vectors
+"
+"2","
+Attaching package: ‘S4Vectors’
+
+"
+"2","The following object is masked from ‘package:tidyr’:
+
+    expand
+
+"
+"2","The following objects are masked from ‘package:data.table’:
+
+    first, second
+
+"
+"2","The following objects are masked from ‘package:dplyr’:
+
+    first, rename
+
+"
+"2","The following object is masked from ‘package:utils’:
+
+    findMatches
+
+"
+"2","The following objects are masked from ‘package:base’:
+
+    expand.grid, I, unname
+
+"
+"2","Loading required package: IRanges
+"
+"2","
+Attaching package: ‘IRanges’
+
+"
+"2","The following object is masked from ‘package:data.table’:
+
+    shift
+
+"
+"2","The following objects are masked from ‘package:dplyr’:
+
+    collapse, desc, slice
+
+"
+"2","The following object is masked from ‘package:sp’:
+
+    %over%
+
+"
+"2","The following object is masked from ‘package:grDevices’:
+
+    windows
+
+"
+"2","Loading required package: GenomeInfoDb
+"
+"2","Loading required package: Biobase
+"
+"2","Welcome to Bioconductor
+
+    Vignettes contain introductory material; view with 'browseVignettes()'. To cite Bioconductor, see
+    'citation(""Biobase"")', and for packages 'citation(""pkgname"")'.
+
+"
+"2","
+Attaching package: ‘Biobase’
+
+"
+"2","The following object is masked from ‘package:MatrixGenerics’:
+
+    rowMedians
+
+"
+"2","The following objects are masked from ‘package:matrixStats’:
+
+    anyMissing, rowMedians
+
+"
+"2","
+Attaching package: ‘SummarizedExperiment’
+
+"
+"2","The following object is masked from ‘package:Seurat’:
+
+    Assays
+
+"
+"2","The following object is masked from ‘package:SeuratObject’:
+
+    Assays
+
+"
+"2","Loading required package: cellassign
+"
+"2","Warning: there is no package called ‘cellassign’"
+"2","Loading required package: scran
+"
+"2","Warning: there is no package called ‘scran’"
+"2","Loading required package: scatter
+"
+"2","Warning: there is no package called ‘scatter’"
+"2","Loading required package: DEseq2
+"
+"2","Warning: there is no package called ‘DEseq2’"
+"2","Loading required package: fgsea
+"
+"1","[[1]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[2]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[3]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[4]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[5]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[6]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[7]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[8]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[9]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[10]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[11]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[12]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[13]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[14]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[15]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[16]]
+"
+"1","[1]"
+"1"," FALSE"
+"1","
+"
+"1","
+"
+"1","[[17]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[18]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[19]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[20]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[21]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[22]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[23]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[24]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[25]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[26]]
+"
+"1","[1]"
+"1"," FALSE"
+"1","
+"
+"1","
+"
+"1","[[27]]
+"
+"1","[1]"
+"1"," FALSE"
+"1","
+"
+"1","
+"
+"1","[[28]]
+"
+"1","[1]"
+"1"," FALSE"
+"1","
+"
+"1","
+"
+"1","[[29]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"
+"1","[[30]]
+"
+"1","[1]"
+"1"," FALSE"
+"1","
+"
+"1","
+"
+"1","[[31]]
+"
+"1","[1]"
+"1"," TRUE"
+"1","
+"
+"1","
+"

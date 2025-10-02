@@ -1,0 +1,735 @@
+---
+###### TET2 MC38 SINGLE CELL POST-CLUSTERING ANALYSIS
+###### Suraj Bansal
+--- 
+
+```{r include=FALSE}
+libraries <- c("Seurat", "dplyr", "SeuratDisk", "SeuratObject", "data.table", "stringr", "janitor", "tibble", "tidyverse", "tidyr", "ggplot2", "babelgene", 
+               "presto", "miloR", "RColorBrewer", "ggpubr", "ggbeeswarm",  "GSVA", "AUCell", "symphony", "SingleCellExperiment", "DEseq2", "fgsea")
+
+lapply(libraries, require, character.only=TRUE)
+```
+
+```{r}
+MC38_TILs_TET2PD1 <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+```
+
+```{r}
+marker_genes <- wilcoxauc(MC38_TILs_TET2PD1, group_by="Cell Type")
+marker_genes <- marker_genes %>% arrange(group, desc(auc)) %>% group_by(group) %>% slice_max(auc, n=100, with_ties=FALSE) %>%
+  select(feature, group, auc) %>% dplyr::rename("Gene" = "feature") %>% dplyr::rename("Seurat Cluster" = "group") %>% dplyr::rename("AUC"="auc") %>%
+  group_by(`Seurat Cluster`) %>% summarise(Genes = list(Gene), .groups="drop") %>% deframe()
+
+saveRDS(marker_genes, "marker_genes_100.rds")
+
+marker_genes <- wilcoxauc(MC38_TILs_TET2PD1, group_by="Cell Type")
+marker_genes <- marker_genes %>% arrange(group, desc(auc)) %>% group_by(group) %>% slice_max(auc, n=100, with_ties=FALSE) %>%
+  select(feature, group, auc) %>% dplyr::rename("Gene" = "feature") %>% dplyr::rename("Seurat Cluster" = "group") %>% dplyr::rename("AUC"="auc") %>% 
+  group_by(`Seurat Cluster`) %>% summarise(Genes = list(Gene), .groups='drop') %>%
+  unnest_wider(Genes, names_sep="_") %>% rename_with(~ gsub("Genes_", "", .))
+```
+
+###### MILO NEIGHBORHOOD ANALYSIS ##############################
+
+```{r fig.width=10, fig.height=5}
+myeloid_da <- fread("Data/MILO/TET2_Suraj_Myeloid_composition.csv") %>% column_to_rownames("index_cell") %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "Mac"), "Macrophages",
+                                    ifelse(str_detect(`nhood_annotation`, "Mono"), "Monocytes",
+                                           ifelse(str_detect(`nhood_annotation`, "Dendritic"), "Dendritic Cells",
+                                                  ifelse(str_detect(`nhood_annotation`, "MDSC"), "MDSCs", "Mast Cells"))))) %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("Mast Cells", "Dendritic Cells", "MDSCs", "Monocytes", "Macrophages")))
+
+lymphoid_da <- fread("Data/MILO/TET2_Suraj_Lymphoid_composition.csv") %>% column_to_rownames("index_cell") %>% 
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(nhood_annotation == "CD8 T Late Effector", "CD8 T Effector", nhood_annotation))) %>%
+   mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "CD4"), "CD4 T", 
+                                                  ifelse(str_detect(`nhood_annotation`, "CD8"), "CD8 T", 
+                                                         ifelse(str_detect(`nhood_annotation`, "Natural Killer"), "Natural Killer",
+                                                                ifelse(str_detect(`nhood_annotation`, "B"), "B", "T Other"))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup()  %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("B", "Natural Killer", "CD4 T", "CD8 T", "T Other")))
+```
+
+```{r fig.height=7, fig.width=13}
+myeloid_MILO <- myeloid_da %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') + xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) + 
+  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5)) + 
+  ggpubr::stat_compare_means(label='p.signif', label.y = 6) +
+  facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x")
+
+myeloid_MILO %>% ggsave("myeloid_MILO.pdf", ., width=13, height=6)
+
+lymphoid_MILO <- lymphoid_da %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') + xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) + 
+  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5)) + 
+  ggpubr::stat_compare_means(label='p.signif', label.y = 3) +
+  facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x")
+
+lymphoid_MILO %>% ggsave("lymphoid_MILO.pdf", ., width=10, height=6)
+```
+
+```{r fig.height=8, fig.width=22}
+milo_data <- fread("Data/MILO/TET2_Suraj_Myeloid_composition.csv") %>% mutate("Lineage" = factor("Myeloid")) %>% 
+  rbind(fread("Data/MILO/TET2_Suraj_Lymphoid_composition.csv") %>% mutate("Lineage" = factor("Lymphoid"))) %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(nhood_annotation == "CD8 T Late Effector", "CD8 T Effector", nhood_annotation))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "Mac"), "Macrophages",
+                                    ifelse(str_detect(`nhood_annotation`, "MDSC"), "MDSCs",
+                                           ifelse(str_detect(`nhood_annotation`, "Dendritic"), "Dendritic Cells",
+                                                  ifelse(str_detect(`nhood_annotation`, "Mono"), "Monocytes", 
+                                                         ifelse(str_detect(`nhood_annotation`, "Mast"), "Mast",
+                                                                ifelse(str_detect(`nhood_annotation`, "CD4"), "CD4 T",
+                                                                       ifelse(str_detect(`nhood_annotation`, "CD8"), "CD8 T",
+                                                                              ifelse(str_detect(`nhood_annotation`, "Natural Killer"), "Natural Killer",
+                                                                                     ifelse(str_detect(`nhood_annotation`, "B"), "B", 
+                                                                                            ifelse(`nhood_annotation` %in% c("T Regulatory", "T - Unk1", "Double Negative T"), "T Other", `nhood_annotation`))))))))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("Mast", "Dendritic Cells", "MDSCs", "Monocytes", "Macrophages",
+                                                            "B", "Natural Killer", "CD4 T", "CD8 T", "T Other")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') +  xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance) Relative to PD1:ISO') + 
+  geom_hline(yintercept=0, lty=1) +  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  ggpubr::stat_compare_means(label='p.signif', size=6) + facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + 
+  ylim(-3, 3) + theme(axis.text.y=element_text(size=16), axis.title.y=element_text(size=17), axis.text.x=element_text(size=16), strip.text=element_text(size=16)) +
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 20))
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("milo_plot.svg", ., width=24, height=8)
+```
+
+```{r fig.height=8, fig.width=13}
+milo_data <- fread("Data/MILO/TET2_Suraj_Myeloid_composition.csv") %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "UK Macrophages", "Undefined Macrophages", 
+                                     ifelse(nhood_annotation == "UK Monocytes", "Undefined Monocytes", nhood_annotation))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "Mac"), "Macrophages",
+                                    ifelse(str_detect(`nhood_annotation`, "MDSC"), "MDSCs",
+                                           ifelse(str_detect(`nhood_annotation`, "Dendritic"), "Dendritic Cells",
+                                                  ifelse(str_detect(`nhood_annotation`, "Mono"), "Monocytes", 
+                                                         ifelse(str_detect(`nhood_annotation`, "Mast"), "Mast", `nhood_annotation`)))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("Mast", "Dendritic Cells", "MDSCs", "Monocytes", "Macrophages")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') +  xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) +  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  ggpubr::stat_compare_means(label='p.signif', size=7, label.y=2.9) + facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + 
+  ylim(-3, 3) + theme(axis.text.y=element_text(size=19), axis.title.y=element_text(size=20), axis.text.x=element_text(size=19), strip.text=element_text(size=17)) +
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 23))
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("myeloidMILO_plot.svg", ., width=14, height=8)
+
+
+milo_data <- fread("Data/MILO/TET2_Suraj_Lymphoid_composition.csv") %>% 
+  mutate("Lineage" = factor("Lymphoid")) %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(nhood_annotation == "T Regulatory", "CD4 T Regulatory",
+                                            ifelse(nhood_annotation == "T - Unk1", "T Undefined 1", 
+                                                   ifelse(nhood_annotation == "CD8 T Late Effector", "CD8 T Effector", nhood_annotation))))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "CD4"), "CD4 T",
+                                    ifelse(str_detect(`nhood_annotation`, "CD8"), "CD8 T",
+                                           ifelse(str_detect(`nhood_annotation`, "Natural Killer"), "Natural Killer",
+                                                  ifelse(str_detect(`nhood_annotation`, "B"), "B", 
+                                                         ifelse(`nhood_annotation` %in% c("T Undefined 1", "Double Negative T"), "T Other",
+                                                                `nhood_annotation`)))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("B", "Natural Killer", "CD4 T", "CD8 T", "T Other")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') +  xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) +  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  ggpubr::stat_compare_means(label='p.signif', size=7, label.y=2.9) + facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + 
+  ylim(-3, 3) + theme(axis.text.y=element_text(size=19), axis.title.y=element_text(size=20), axis.text.x=element_text(size=19), strip.text=element_text(size=17)) +
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 23))
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("lymphoidMILO_plot.svg", ., width=10, height=8)
+
+```
+
+```{r fig.width=16, fig.height=5}
+milo_data <- fread("Data/MILO/ISO_Suraj_Myeloid_composition.csv") %>% rbind(fread("ISO_Suraj_Lymphoid_composition.csv")) %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(nhood_annotation == "CD8 T Late Effector", "CD8 T Effector", nhood_annotation))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "Mac"), "Macrophages",
+                                    ifelse(str_detect(`nhood_annotation`, "MDSC"), "MDSCs",
+                                           ifelse(str_detect(`nhood_annotation`, "Dendritic"), "Dendritic Cells",
+                                                  ifelse(str_detect(`nhood_annotation`, "Mono"), "Monocytes", 
+                                                         ifelse(str_detect(`nhood_annotation`, "Mast"), "Mast",
+                                                                ifelse(str_detect(`nhood_annotation`, "CD4"), "CD4 T",
+                                                                       ifelse(str_detect(`nhood_annotation`, "CD8"), "CD8 T",
+                                                                              ifelse(str_detect(`nhood_annotation`, "Natural Killer"), "Natural Killer",
+                                                                                     ifelse(str_detect(`nhood_annotation`, "B"), "B", 
+                                                                                            ifelse(`nhood_annotation` %in% c("T Regulatory", "T - Unk1", "Double Negative T"), "T Other", `nhood_annotation`))))))))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("Mast", "Dendritic Cells", "MDSCs", "Monocytes", "Macrophages",
+                                                            "B", "Natural Killer", "CD4 T", "CD8 T", "T Other")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Condition)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') + xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) + scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  ggpubr::stat_compare_means(label='p.signif', size=6) + facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + ylim(-3, 3) +
+  theme(axis.text.y=element_text(size=16), axis.title.y=element_text(size=17), axis.text.x=element_text(size=16), strip.text=element_text(size=16)) + 
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 20)) 
+
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("milo_plot_ISO.svg", ., width=22, height=8)
+```
+
+```{r fig.width=16, fig.height=5}
+milo_data <- fread("Data/MILO/ISO_Suraj_Myeloid_composition.csv") %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "UK Macrophages", "Undefined Macrophages",
+                                     ifelse(nhood_annotation == "UK Monocytes", "Undefined Monocytes", nhood_annotation))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "Mac"), "Macrophages",
+                                    ifelse(str_detect(`nhood_annotation`, "MDSC"), "MDSCs",
+                                           ifelse(str_detect(`nhood_annotation`, "Dendritic"), "Dendritic Cells",
+                                                  ifelse(str_detect(`nhood_annotation`, "Mono"), "Monocytes", 
+                                                         ifelse(str_detect(`nhood_annotation`, "Mast"), "Mast",`nhood_annotation`)))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("Mast", "Dendritic Cells", "MDSCs", "Monocytes", "Macrophages")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Condition)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') + xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) + scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + ylim(-3, 3) +
+  theme(axis.text.y=element_text(size=19), axis.title.y=element_text(size=19), axis.text.x=element_text(size=19), strip.text=element_text(size=17)) + 
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 27)) 
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("myeloidmilo_plot_ISO.svg", ., width=13, height=9)
+
+milo_data <- fread("Data/MILO/ISO_Suraj_Lymphoid_composition.csv") %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(nhood_annotation == "T Regulatory", "CD4 T Regulatory",
+                                     ifelse(nhood_annotation == "CD8 T Late Effector", "CD8 T Effector", nhood_annotation)))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "CD4"), "CD4 T",
+                                    ifelse(str_detect(`nhood_annotation`, "CD8"), "CD8 T",
+                                           ifelse(str_detect(`nhood_annotation`, "Natural Killer"), "Natural Killer",
+                                                  ifelse(str_detect(`nhood_annotation`, "B"), "B",
+                                                         ifelse(`nhood_annotation` %in% c("T - Unk1", "Double Negative T"), "T Other",
+                                                                `nhood_annotation`)))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("B", "Natural Killer", "CD4 T", "CD8 T", "T Other")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Condition)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.75, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') + xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) + scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + ylim(-3, 3) +
+  theme(axis.text.y=element_text(size=19), axis.title.y=element_text(size=19), axis.text.x=element_text(size=19), strip.text=element_text(size=17)) + 
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 27)) 
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("lymphoidmilo_plot_ISO.svg", ., width=10, height=8)
+```
+
+###### TCR CLONOTYPES ANALYSIS ##############################
+
+```{r fig.height=8, fig.width=6}
+TCR_clonotypes <- fread("Data/TCR Clonotypes/MC38_TILs_TET2PD1_TCRclonotypes.csv") %>% 
+  mutate("Cell Type" = ifelse(`Cell Type` == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(`Cell Type` == "CD8 T Late Effector", "CD8 T Effector", `Cell Type`))) %>% 
+  filter(`Cell Type` %in% c("CD4 T Exhausted", "CD4 T Memory", "CD4 T Naive", "CD8 T Memory",
+                            "CD8 T Exhausted", "CD8 T Effector", "CD8 T Naive", "T Regulatory")) %>%
+  mutate("T Cell Type" = ifelse(`Cell Type` %in% c("CD4 T Exhausted", "CD4 T Memory", "CD4 T Naive"), "CD4 T", 
+                               ifelse(`Cell Type` %in% c("CD8 T Memory", "CD8 T Exhausted", "CD8 T Effector", "CD8 T Naive"), "CD8 T", 
+                                      "T Other"))) %>% 
+  group_by(Sample, `T Cell Type`) %>% summarise(Shannon_Entropy = entropy::entropy(table(TCR_clonotype_id))) %>% 
+  mutate("Condition" = sapply(strsplit(Sample, "_"), function(x) paste(x[1], x[2], sep="_")))
+
+TCR_clonotype_aggregate2 <- ggboxplot(TCR_clonotypes, "Condition", "Shannon_Entropy", xlab="", ylab="Shannon Diversity Index", color="Condition",
+          font.x=20, font.y=22, font.legend=19, font.tickslab=19, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition, shape=`T Cell Type`), width=0.2, size=3) +
+  scale_shape_manual(values=c("CD4 T" = 15, "CD8 T" = 16, "T Other" = 17)) +
+  scale_color_discrete(guide=FALSE) + guides(shape=guide_legend(override.aes=list(size=5), title=NULL)) +
+  scale_colour_manual(values = c("#000000", "#7F7F7F", "#FF0000", "#0009FF"), guide=FALSE) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 15), legend.text=element_text(size=19),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=45, hjust=1), strip.text = element_text(size = 19)) +
+  stat_compare_means(method="t.test", comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1"), c("TET2_PD1", "WT_PD1")), size=6, tip.length=0.02)
+
+TCR_clonotype_aggregate2 %>% ggsave("TCR_clonotypes_aggregate2.svg", ., width=5, height=7)
+```
+
+
+```{r fig.height=7, fig.width=9}
+TCR_clonotypes <- fread("Data/TCR Clonotypes/MC38_TILs_TET2PD1_TCRclonotypes.csv") %>% 
+  mutate("Cell Type" = ifelse(`Cell Type` == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(`Cell Type` == "CD8 T Late Effector", "CD8 T Effector", `Cell Type`))) %>% 
+  filter(`Cell Type` %in% c("CD4 T Exhausted", "CD4 T Memory", "CD4 T Naive", "CD8 T Memory",
+                            "CD8 T Exhausted", "CD8 T Effector", "CD8 T Naive", "T Regulatory")) %>%
+  group_by(`Cell Type`, Sample) %>% summarise(Shannon_Entropy = entropy::entropy(table(TCR_clonotype_id))) %>% 
+  mutate("Condition" = sapply(strsplit(Sample, "_"), function(x) paste(x[1], x[2], sep="_")))
+
+TCR_clonotype_aggregate <- ggboxplot(TCR_clonotypes, "Condition", "Shannon_Entropy", xlab="", ylab="Shannon Diversity Index", color="Condition",
+          font.x=16, font.y=16, font.legend=17, font.tickslab=15, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 15), legend.text=element_text(size=13),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=45, hjust=1), strip.text = element_text(size = 13)) +
+  stat_compare_means(method="t.test", comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1"), c("TET2_PD1", "WT_PD1")), size=5, tip.length=0.02)
+
+TCR_clonotype_aggregate %>% ggsave("TCR_clonotypes_aggregate.svg", ., width=5, height=7)
+
+(TCR_clonotype_aggregate + theme(legend.position="none")) %>% ggsave("TCR_clonotypes_aggregate_nolegend.svg", ., width=5, height=7)
+
+TCR_clonotype_celltypes <- ggboxplot(TCR_clonotypes, "Condition", "Shannon_Entropy", xlab="", ylab="Shannon Diversity Index", color="Condition",
+          font.x=10, font.y=10, font.legend=11, font.tickslab=8,
+          order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  facet_wrap(~`Cell Type`, nrow=2, ncol=4) + 
+  stat_compare_means(method="t.test", comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=3, tip.length=0.02) 
+
+TCR_clonotype_celltypes %>% ggsave("TCR_clonotypes_celltype.pdf", ., width=8, height=8)
+
+TCR_clonotype_PD1 <- ggboxplot(TCR_clonotypes %>% filter(`Cell Type` %in% c("CD8 T Exhausted", "CD8 T Memory")),
+                               "Cell Type", "Shannon_Entropy", xlab="", ylab="Shannon Diversity Index", color="Cell Type",
+          font.x=19, font.y=19, font.legend=17, font.tickslab=17, order=c("CD8 T Exhausted", "CD8 T Memory")) +
+  geom_quasirandom(aes(color=`Cell Type`), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 15), legend.text=element_text(size=13),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(method="t.test", comparisons=list(c("CD8 T Exhausted", "CD8 T Memory")), size=5, tip.length=0.02) +
+  facet_wrap(~`Condition`, nrow=1, ncol=4) + scale_x_discrete(labels = function(x) str_wrap(x, width = 5)) +
+  scale_color_manual(values=c("CD8 T Exhausted"="#E41A1C", "CD8 T Memory"="#377EB8"))
+
+
+(TCR_clonotype_PD1 + theme(legend.position="none")) %>% ggsave("TCR_clonotypes_supFigFinal.svg", ., width=12, height=7)
+```
+
+
+###### GENERATE CELL COMMUNICATION OBJECT ##############################
+
+```{r}
+MC38_TILs_TET2PD1 <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+
+MC38_TILs_rawcounts_human <- read.csv("Data/RawData/MC38_TILs_rawdata_counts.csv") %>% column_to_rownames("X") %>% t()
+MC38_TILs_rawcounts_human <- MC38_TILs_rawcounts_human[, intersect(colnames(MC38_TILs_rawcounts_human), colnames(MC38_TILs_TET2PD1@assays$RNA@data))]
+MC38_TILs_anno_human <- read.csv("Data/RawData/MC38_TILs_anno.csv") %>% filter(X %in% colnames(MC38_TILs_TET2PD1@assays$RNA@data)) %>%
+  inner_join(., (MC38_TILs_TET2PD1@meta.data %>% select(Condition, `Cell Type`) %>% rownames_to_column("X")), by="X") %>% column_to_rownames("X")
+MC38_TILs_TET2PD1_human <- CreateSeuratObject(MC38_TILs_rawcounts_human) %>% AddMetaData(., MC38_TILs_anno_human)
+MC38_TILs_TET2PD1_human@meta.data <- MC38_TILs_TET2PD1_human@meta.data %>%
+  dplyr::mutate(Cell_Class = ifelse(`Cell Type` %in% c("Alternatively Activated Macrophages", "APC Macrophages", "C1q+ Macrophages", "Ccl5+ Macrophages",
+                                                    "Immunosuppressive Macrophages", "UK Macrophages"), "Macrophage", 
+                           ifelse(`Cell Type` %in% c("Ccl6+ Non-Classical Monocytes", "Non-Classical Monocytes", "Stress Responsive Monocytes", "UK Monocytes"), "Monocyte", 
+                                  ifelse(`Cell Type` == "B Cells", "B Cells", 
+                                         ifelse(`Cell Type` == "Mast Cells", "Mast Cells",
+                                                ifelse(`Cell Type` %in% c("Ccr7+ Classical Dendritic Cells 1", "Classical Dendritic Cells 1",
+                                                                                "Classical Dendritic Cells 2", "Plasmacytoid Dendritic Cells"), "Dendritic Cell",
+                                                       ifelse(`Cell Type` %in% c("Natural Killer 1", "Natural Killer 2", "Natural Killer Cycling"), "Natural Killer Cell",
+                                                              ifelse(`Cell Type` %in% c("Granulocyte-MDSCs", "Monocyte-MDSCs"), "MDSC",
+                                                                     ifelse(`Cell Type` %in% c("CD4 T Exhausted", "CD4 T IFN Responsive", "CD4 T Memory",
+                                                                                                     "CD4 T Naive"), "CD4 T Cell", 
+                                                                            ifelse(`Cell Type` %in% c("CD8 T Cycling", "CD8 T Memory", "CD8 T Exhausted", 
+                                                                                                            "CD8 T Effector", "CD8 T Naive"), "CD8 T Cell",
+                                                                                   ifelse(`Cell Type` %in% c("Double Negative T", "T - Unk1", 
+                                                                                                     "T - Unk2", "T Regulatory"), "Other T Cell", `Cell Type`)))))))))))
+
+MC38_TILs_TET2PD1_human@meta.data <- MC38_TILs_TET2PD1_human@meta.data %>% select(c(genotype, treatment, condition, `Cell Type`, Cell_Class)) %>% 
+  rename_with(~janitor::make_clean_names(., case="title"))
+
+SaveH5Seurat(MC38_TILs_TET2PD1_human, filename = "Data/Cell Communication/MC38_TILs_TET2PD1_human.h5Seurat", overwrite=T)
+Convert("Data/Cell Communication/MC38_TILs_TET2PD1_human.h5Seurat", dest = "h5ad")
+```
+
+###### HSC INFLAMMATORY MEMORY GENE SIGNATURES ##############################
+
+```{r}
+HSCiM_geneset <- gmtPathways("Data/Pathways/HSCI_vs_HSCII_Markers_Top200.gmt")
+
+aucell_expRankings <- AUCell_buildRankings(MC38_TILs_TET2PD1_human@assays$RNA$counts, nCores=1, splitByBlocks=TRUE) 
+auc_mtx <- AUCell_calcAUC(HSCiM_geneset, aucell_expRankings, nCores=1)
+MC38_TILs_TET2PD1_human@meta.data <- MC38_TILs_TET2PD1_human@meta.data %>% rownames_to_column("cells") %>%
+  inner_join(., as.data.frame(t(getAUC(auc_mtx))) %>% rownames_to_column("cells"), by="cells") %>% column_to_rownames("cells")
+```
+
+```{r fig.height=5, fig.width=10}
+HSCII_inflammatory_memory_top200_lymphoid <- ggboxplot(MC38_TILs_TET2PD1_human@meta.data %>% filter(`Cell Class` %in% c("B Cells", "Natural Killer Cell", "CD4 T Cell", "CD8 T Cell", "Other T Cell")), 
+                                              "Condition", "HSCII_inflammatory_memory_top200", xlab="", ylab="HSCII_inflammatory_memory_top200", color="Condition", 
+                                              font.x=10, font.y=10, font.legend=11, font.tickslab=8, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  facet_wrap(~`Cell Class`, nrow=2, ncol=7) + 
+  stat_compare_means(comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=3, tip.length=0.02)
+
+HSCII_inflammatory_memory_top200_lymphoid %>% ggsave("HSCII_inflammatory_memory_top200_lymphoid.pdf", ., width=9, height=5)
+
+HSCII_inflammatory_memory_top200_myeloid <- ggboxplot(MC38_TILs_TET2PD1_human@meta.data %>% filter(!`Cell Class` %in% c("B Cells", "Natural Killer Cell", "CD4 T Cell", "CD8 T Cell", "Other T Cell")), 
+                                              "Condition", "HSCII_inflammatory_memory_top200", xlab="", ylab="HSCII_inflammatory_memory_top200", color="Condition", 
+                                              font.x=10, font.y=10, font.legend=11, font.tickslab=8, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  facet_wrap(~`Cell Class`, nrow=2, ncol=7) + 
+  stat_compare_means(comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=3, tip.length=0.02) 
+
+HSCII_inflammatory_memory_top200_myeloid %>% ggsave("HSCII_inflammatory_memory_top200_myeloid.pdf", ., width=9, height=5)
+```
+
+```{r}
+HSCiM_geneset <- gmtPathways("Data/Pathways/HSC_AgingDE_MetaSignatures.gmt")
+
+aucell_expRankings <- AUCell_buildRankings(MC38_TILs_TET2PD1_human@assays$RNA$counts, nCores=1, splitByBlocks=TRUE) 
+auc_mtx <- AUCell_calcAUC(HSCiM_geneset, aucell_expRankings, nCores=1)
+MC38_TILs_TET2PD1_human@meta.data <- MC38_TILs_TET2PD1_human@meta.data %>% rownames_to_column("cells") %>%
+  inner_join(., as.data.frame(t(getAUC(auc_mtx))) %>% rownames_to_column("cells"), by="cells") %>% column_to_rownames("cells")
+```
+
+```{r fig.height=5, fig.width=10}
+AgingHSC_UP_FourStudy_MetaSignature_lymphoid <- ggboxplot(MC38_TILs_TET2PD1_human@meta.data %>% filter(`Cell Class` %in% c("B Cells", "Natural Killer Cell", "CD4 T Cell", "CD8 T Cell", "Other T Cell")), 
+                                              "Condition", "AgingHSC_UP_FourStudy_MetaSignature", xlab="", ylab="AgingHSC_UP_FourStudy_MetaSignature", color="Condition", 
+                                              font.x=10, font.y=10, font.legend=11, font.tickslab=8, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  facet_wrap(~`Cell Class`, nrow=2, ncol=7) + 
+  stat_compare_means(comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=3, tip.length=0.02)
+
+AgingHSC_UP_FourStudy_MetaSignature_lymphoid %>% ggsave("AgingHSC_UP_FourStudy_MetaSignature_lymphoid.pdf", ., width=9, height=5)
+
+AgingHSC_UP_FourStudy_MetaSignature_myeloid <- ggboxplot(MC38_TILs_TET2PD1_human@meta.data %>% filter(!`Cell Class` %in% c("B Cells", "Natural Killer Cell", "CD4 T Cell", "CD8 T Cell", "Other T Cell")), 
+                                              "Condition", "AgingHSC_UP_FourStudy_MetaSignature", xlab="", ylab="AgingHSC_UP_FourStudy_MetaSignature", color="Condition", 
+                                              font.x=10, font.y=10, font.legend=11, font.tickslab=8, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  facet_wrap(~`Cell Class`, nrow=2, ncol=7) + 
+  stat_compare_means(comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=3, tip.length=0.02) 
+
+AgingHSC_UP_FourStudy_MetaSignature_myeloid %>% ggsave("AgingHSC_UP_FourStudy_MetaSignature_myeloid.pdf", ., width=9, height=5)
+```
+
+
+###### PRO/ANTI TUMOR MACROPHAGE GENE SIGNATURES ##############################
+
+```{r}
+MC38_TILs_TET2PD1_finalAnno <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+
+protumoral <- c("Pf4", "Apoe", "Arg1", "Mrc1", "Il10", "Spp1", "Ccl9", "C1qa", "C1qb")
+antitumoral <- c("H2-Aa", "H2-Ab1", "Il1b", "Il15", "Il18", "Tnf", "Cd40", "Cd74", "Ptgs2", "Cxcl9","Cxcl10")
+macrophage_genesets <- list("protumoral"=protumoral, "antitumoral"=antitumoral)
+
+aucell_expRankings <- AUCell_buildRankings(MC38_TILs_TET2PD1_finalAnno@assays$RNA$counts, nCores=1, splitByBlocks=TRUE) 
+auc_mtx <- AUCell_calcAUC(macrophage_genesets, aucell_expRankings, nCores=1)
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% rownames_to_column("cells") %>%
+  inner_join(., as.data.frame(t(getAUC(auc_mtx))) %>% rownames_to_column("cells"), by="cells") %>% column_to_rownames("cells")
+```
+
+```{r fig.height=6, fig.width=5}
+antitumoral_signature <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  filter(str_detect(`Cell Type`, "Mac") | str_detect(`Cell Type`, "Mono")) %>% filter(!`Cell Type` == "Monocyte-MDSCs") %>% mutate("Cell Lineage"="Myeloid") %>%
+  ggboxplot(., "Condition", "antitumoral", title="", ylab="Antitumoral Macrophage Signature Enrichment", xlab="", color="Condition",
+            font.x=13, font.y=13, font.title=14, font.legend=12, font.tickslab=12, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 12), legend.text=element_text(size=9),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  stat_compare_means(comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=4, tip.length=0.02)
+
+antitumoral_signature %>% ggsave("antitumoral_signature.svg", ., width=6, height=6)
+
+protumoral_signature <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  filter(str_detect(`Cell Type`, "Mac") | str_detect(`Cell Type`, "Mono")) %>% filter(!`Cell Type` == "Monocyte-MDSCs") %>% mutate("Cell Lineage"="Myeloid") %>%
+  ggboxplot(., "Condition", "protumoral", title="", ylab="Protumoral Macrophage Signature Enrichment", xlab="", color="Condition",
+            font.x=13, font.y=13, font.title=14, font.legend=12, font.tickslab=12, order=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 12), legend.text=element_text(size=9),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), 
+        axis.text.x=element_text(angle=90, hjust=1), strip.text = element_text(size = 9)) +
+  stat_compare_means(comparisons=list(c("WT_ISO", "WT_PD1"), c("TET2_ISO", "TET2_PD1")), size=4, tip.length=0.02)
+
+protumoral_signature %>% ggsave("protumoral_signature.svg", ., width=6, height=6)
+
+```
+
+###### T CELL GENE SIGNATURES ##############################
+
+```{r}
+MC38_TILs_TET2PD1_finalAnno <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+
+GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_DN <- orthologs(genes = (fread("Data/Pathways/T Cell Geneset/GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_DN.tsv") %>% pull("SYMBOL")), 
+                                                          species = "mouse") %>% pull(symbol)
+GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_UP <- orthologs(genes = (fread("Data/Pathways/T Cell Geneset/GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_UP.tsv") %>% pull("SYMBOL")), 
+                                                          species = "mouse") %>% pull(symbol)
+exhausted_vs_memory_CD8T <- list("CD8 T Exhausted vs Memory DN" = GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_DN,
+                                 "CD8 T Exhausted vs Memory UP" = GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_UP)
+
+aucell_expRankings <- AUCell_buildRankings(MC38_TILs_TET2PD1_finalAnno@assays$RNA$counts, nCores=1, splitByBlocks=TRUE) 
+auc_mtx <- AUCell_calcAUC(exhausted_vs_memory_CD8T, aucell_expRankings, nCores=1)
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% rownames_to_column("cells") %>%
+  inner_join(., as.data.frame(t(getAUC(auc_mtx))) %>% rownames_to_column("cells"), by="cells") %>% column_to_rownames("cells")
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% mutate("CD8 T Exhausted vs Memory" = `CD8 T Exhausted vs Memory DN` - `CD8 T Exhausted vs Memory UP`)
+```
+
+```{r fig.height=6, fig.width=5}
+Exhausted_vs_Memory_CD8T <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  filter(str_detect(`Cell Type`, "CD8")) %>% filter(str_detect(`Condition`, "PD1")) %>%
+  ggboxplot(., "Condition", "CD8 T Exhausted vs Memory", title="", ylab="CD8 Memory vs Exhausted T Cell\nSignature Enrichment", xlab="", color="Condition",
+            font.x=17, font.y=17, font.title=14, font.legend=12, font.tickslab=15, order=c("WT_PD1", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 12), legend.text=element_text(size=9),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 11)) +
+  stat_compare_means(comparisons=list(c("WT_PD1", "TET2_PD1")), size=6, tip.length=0.02) +
+  coord_cartesian(ylim = c(-0.1, 0.2)) + scale_color_manual(values = c("WT_PD1" = "black", "TET2_PD1" = "red"))
+
+(Exhausted_vs_Memory_CD8T + theme(legend.position="none")) %>% ggsave("Exhausted_vs_Memory_Composite_CD8T.svg", ., width=4, height=5)
+```
+
+```{r fig.height=6, fig.width=5}
+Exhausted_vs_Memory_CD8T_UP <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  filter(str_detect(`Cell Type`, "CD8")) %>% filter(str_detect(`Condition`, "PD1")) %>%
+  ggboxplot(., "Condition", "CD8 T Exhausted vs Memory DN", title="", ylab="CD8 T Exhausted vs Memory Signature Enrichment", xlab="", color="Condition",
+            font.x=15, font.y=15, font.title=14, font.legend=12, font.tickslab=14, order=c("WT_PD1", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 12), legend.text=element_text(size=9),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 11)) +
+  stat_compare_means(comparisons=list(c("WT_PD1", "TET2_PD1")), size=5, tip.length=0.02) +
+  coord_cartesian(ylim = c(0, 0.25)) + scale_color_manual(values = c("WT_PD1" = "black", "TET2_PD1" = "red"))
+
+(Exhausted_vs_Memory_CD8T_UP + theme(legend.position="none")) %>% ggsave("Exhausted_vs_Memory_CD8T_UP.svg", ., width=4, height=7)
+
+Exhausted_vs_Memory_CD8T_DN <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  filter(str_detect(`Cell Type`, "CD8")) %>% filter(str_detect(`Condition`, "PD1")) %>%
+  ggboxplot(., "Condition", "CD8 T Exhausted vs Memory UP", title="", ylab="CD8 T Exhausted vs Memory UP", xlab="", color="Condition",
+            font.x=15, font.y=15, font.title=14, font.legend=12, font.tickslab=14, order=c("WT_PD1", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 12), legend.text=element_text(size=9),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 11)) +
+  stat_compare_means(comparisons=list(c("WT_PD1", "TET2_PD1")), size=5, tip.length=0.02) +
+  coord_cartesian(ylim = c(0, 0.25)) + scale_color_manual(values = c("WT_PD1" = "black", "TET2_PD1" = "red"))
+
+(Exhausted_vs_Memory_CD8T_DN + theme(legend.position="none")) %>% ggsave("Exhausted_vs_Memory_CD8T_DN.svg", ., width=4, height=7)
+```
+
+###### MDSC DE GENE PLOTS ##############################
+
+```{r fig.height=6, fig.width=4}
+MC38_TILs_TET2PD1 <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+MC38_TILs_TET2PD1@meta.data <- MC38_TILs_TET2PD1@meta.data %>% dplyr::rename("CellType" = "Cell Type") %>%
+  mutate("Genotype"=ifelse(Genotype=="WT", "Wild Type", ifelse(Genotype=="TET2", "Tet2-het", Genotype))) %>% mutate(Sample=sub("-.*", "", row.names(.)))
+MC38_TILs_TET2PD1 <- subset(MC38_TILs_TET2PD1, subset = `CellType` %in% c("Granulocyte-MDSCs", "Monocyte-MDSCs"))
+MC38_TILs_TET2PD1 <- subset(MC38_TILs_TET2PD1, subset = `Treatment` %in% c("PD1"))
+
+Idents(MC38_TILs_TET2PD1) <- 'Sample'
+MC38_TILs_TET2PD1_Pseudobulks <- AverageExpression(MC38_TILs_TET2PD1, verbose = FALSE)
+MC38_TILs_TET2PD1_Pseudobulks <-  as.data.frame(t(MC38_TILs_TET2PD1_Pseudobulks$RNA)) %>% select(c("Cxcl9", "Ccl5", "Ccl2")) %>%
+  rownames_to_column("Sample") %>% inner_join(., (MC38_TILs_TET2PD1@meta.data %>% select(Sample, Genotype) %>% 
+                                                    distinct() %>% mutate(Sample = gsub("_", "-", Sample)) %>% remove_rownames()), by="Sample") %>%
+  column_to_rownames("Sample")
+
+MC38_TILs_TET2PD1_Pseudobulks %>% 
+  ggviolin(., "Genotype", "Cxcl9", title="", ylab="Cxcl9 Expression", xlab="", color="Genotype",
+            font.x=16, font.y=16, font.tickslab=15, order=c("Wild Type", "Tet2-het"), dot.size=3) +
+  geom_quasirandom(aes(color=Genotype), width=0.2) +
+  theme(legend.position="none", axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(comparisons=list(c("Wild Type", "Tet2-het")), size=5, tip.length=0.02) +
+  scale_color_manual(values = c("Wild Type" = "#00BFC4", "Tet2-het" = "#F8766D"))
+```
+
+```{r fig.height=6, fig.width=4}
+MC38_TILs_TET2PD1 <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+MDSC_PD1_data <- MC38_TILs_TET2PD1@meta.data %>% filter(`Cell Type` %in% c("Granulocyte-MDSCs", "Monocyte-MDSCs")) %>% 
+  filter(`Treatment` == "PD1") %>% rownames_to_column("Cell") %>% 
+  inner_join(., (as.data.frame(GetAssayData(MC38_TILs_TET2PD1)) %>% filter(rownames(.) %in% c("Cxcl9", "Ccl5", "Ccl2")) %>% 
+                   t() %>% as.data.frame() %>% rownames_to_column("Cell")), by="Cell")
+MDSC_PD1_data <- MDSC_PD1_data %>% column_to_rownames("Cell") %>% select(Genotype, Cxcl9, Ccl5, Ccl2) %>%
+  mutate("Genotype" = ifelse(Genotype == "WT", "Wild Type", ifelse(Genotype == "TET2", "Tet2-het", Genotype)))
+
+Cxcl9_MDSC_plot <- MDSC_PD1_data %>% 
+  ggviolin(., "Genotype", "Cxcl9", title="", ylab="Cxcl9 Expression", xlab="", color="Genotype",
+            font.x=16, font.y=16, font.tickslab=15, order=c("Wild Type", "Tet2-het"), dot.size=3) +
+  geom_quasirandom(aes(color=Genotype), width=0.2) +
+  theme(legend.position="none", axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(comparisons=list(c("Wild Type", "Tet2-het")), size=5, tip.length=0.02) +
+  scale_color_manual(values = c("Wild Type" = "#00BFC4", "Tet2-het" = "#F8766D"))
+
+Cxcl9_MDSC_plot %>% ggsave("Cxcl9_MDSC_plot.svg", ., width=5, height=4)
+
+Ccl5_MDSC_plot <- MDSC_PD1_data %>% 
+  ggviolin(., "Genotype", "Ccl5", title="", ylab="Ccl5 Expression", xlab="", color="Genotype",
+            font.x=16, font.y=16, font.tickslab=15, order=c("Wild Type", "Tet2-het")) +
+  geom_quasirandom(aes(color=Genotype), width=0.2) +
+  theme(legend.position="none", axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(comparisons=list(c("Wild Type", "Tet2-het")), size=5, tip.length=0.02) +
+  scale_color_manual(values = c("Wild Type" = "#00BFC4", "Tet2-het" = "#F8766D"))
+
+Ccl5_MDSC_plot %>% ggsave("Ccl5_MDSC_plot.svg", ., width=5, height=4)
+
+Ccl2_MDSC_plot <- MDSC_PD1_data %>% 
+  ggviolin(., "Genotype", "Ccl2", title="", ylab="Ccl2 Expression", xlab="", color="Genotype",
+            font.x=16, font.y=16, font.tickslab=15, order=c("Wild Type", "Tet2-het")) +
+  geom_quasirandom(aes(color=Genotype), width=0.2) +
+  theme(legend.position="none", axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(comparisons=list(c("Wild Type", "Tet2-het")), size=5, tip.length=0.02) +
+  scale_color_manual(values = c("Wild Type" = "#00BFC4", "Tet2-het" = "#F8766D"))
+
+Ccl2_MDSC_plot %>% ggsave("Ccl2_MDSC_plot.svg", ., width=5, height=4)
+```
+
+```{r}
+MDSC_PD1_data <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+MDSC_PD1_data@meta.data <- MDSC_PD1_data@meta.data %>% dplyr::rename("CellType" = "Cell Type")
+MDSC_PD1_data <- subset(MDSC_PD1_data, subset=(`CellType` %in% c("Granulocyte-MDSCs", "Monocyte-MDSCs")) & (`Treatment` %in% c("PD1")))
+
+metadata <- MDSC_PD1_data@meta.data %>% mutate(sample = sub("-.*", "", rownames(MDSC_PD1_data@meta.data))) %>% 
+  select("sample") %>% as.data.frame() %>% rownames_to_column(var="cell")
+gene_expression <- as.data.frame(t(GetAssayData(MDSC_PD1_data))) %>% rownames_to_column("cell")
+pseudobulk <- inner_join(metadata, gene_expression, by="cell") %>% column_to_rownames(var="cell") %>% group_by(`sample`) %>% summarise_all(sum)
+pseudobulk <- pseudobulk %>% mutate(`sample` = as.character(`sample`)) %>%
+  mutate(unique_ID = paste0(`sample`)) %>% select(-c("sample")) %>% column_to_rownames("unique_ID") %>% log1p() %>% 
+  mutate(Genotype = sapply(row.names(.), function(x) sub("_.*", "", x))) %>% 
+  mutate("Genotype" = ifelse(Genotype == "WT", "Wild Type", ifelse(Genotype == "TET2", "Tet2-het", Genotype))) %>% select(Genotype, everything())
+
+pseudobulk %>%
+  ggboxplot(., "Genotype", "Ccl2", title="", ylab="Cxcl9 Expression", xlab="", color="Genotype",
+            font.x=16, font.y=16, font.tickslab=15, order=c("Wild Type", "Tet2-het"), dot.size=3) +
+  geom_quasirandom(aes(color=Genotype), width=0.2) +
+  theme(legend.position="none", axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(comparisons=list(c("Wild Type", "Tet2-het")), size=5, tip.length=0.02) +
+  scale_color_manual(values = c("Wild Type" = "#00BFC4", "Tet2-het" = "#F8766D"))
+```
+
+```{r fig.height=4, fig.width=4}
+MC38_TILs_TET2PD1 <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+MC38_TILs_TET2PD1@meta.data <- MC38_TILs_TET2PD1@meta.data
+MDSC_PD1_data <- subset(MC38_TILs_TET2PD1, subset=(`Celltype` %in% c("Granulocyte-MDSCs", "Monocyte-MDSCs")) & (`Treatment` %in% c("PD1")))
+MDSC_PD1_data@meta.data <- MDSC_PD1_data@meta.data %>% 
+  mutate("Genotype" = ifelse(Genotype == "WT", "Wild Type", ifelse(Genotype == "TET2", "Tet2-het", Genotype)))
+
+SaveH5Seurat(MDSC_PD1_data, filename = "MDSC_PD1_data.h5Seurat")
+Convert("MDSC_PD1_data.h5Seurat", dest = "h5ad")
+
+MDSC_PD1_data@meta.data %>% mutate(Genotype = factor(Genotype, levels=c("Wild Type", "Tet2-het")))%>% write.csv("MDSC_PD1_metadata.csv")
+GetAssayData(MDSC_PD1_data) %>% write.csv("MDSC_PD1_counts.csv")
+
+genes_to_plot <- c("Ccl5", "Ccl2", "Csta2", "Cxcl9", "Edn1", "Serpine1")
+exp_mat <- as.matrix(MDSC_PD1_data[["RNA"]]@data[genes_to_plot,])
+meta <- MDSC_PD1_data@meta.data %>% select(Genotype) %>% bind_cols(., as.data.frame(t(exp_mat))) %>% 
+  pivot_longer(., -Genotype, names_to="Gene", values_to="Expression")
+meta_summary <- meta %>% group_by(Genotype, Gene) %>% summarise(Avg = mean(Expression), Pct = sum(Expression > 0) / length(Expression) * 100)
+
+MDSCPD1_dotplot <- ggplot(meta_summary, aes(x=factor(Genotype, levels=c("Wild Type", "Tet2-het")),
+                                            y=factor(Gene, levels=c("Serpine1", "Edn1", "Cxcl9", "Csta2", "Ccl2", "Ccl5")))) +
+  geom_point(aes(fill = Avg, size = Pct), color="black", shape=21) + scale_size("% detected", range = c(0,10)) +
+  scale_fill_gradientn(colours = viridisLite::mako(100),
+                       guide = guide_colorbar(ticks.colour = "black", frame.colour = "black"),
+                       name = "Average\nExpression") + xlab("") + ylab("") + theme_bw() +
+  theme(axis.text.y = element_text(size=14, color="black"),
+        axis.text.x = element_text(size=16, angle=45, hjust=1, color="black"), axis.title = element_text(size=18))
+
+(MDSCPD1_dotplot + theme(legend.position="none")) %>% ggsave("MDSCPD1_dotplot_noLegend.svg", ., width=3, height=4)
+```
+
+
+###### TET2 PD1 MONOCYTES GSVA ##############################
+
+```{r}
+mono_tet2pd1_gsva <- fread("Data/Pathways/sigGSEA_byBroadCellTypemono_TET2_vs_WT_PD1mice.csv") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " "))
+
+mono_tet2_pd1_gsvaPlot <- ggplot(mono_tet2pd1_gsva, aes(x = reorder(pathway, NES, na.rm = TRUE), y = NES, fill = -log10(padj))) + 
+  geom_bar(stat = "identity", position = "dodge", width = 0.75) +  coord_flip() + 
+  theme(panel.background = element_blank(), axis.ticks.y = element_blank(), panel.grid = element_blank(),
+        axis.title.x=element_text(size=18), axis.text = element_text(size = 15)) +
+  labs(x = NULL, y = "NES") + scale_x_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(1.5, max(-log10(mono_tet2pd1_gsva$padj), na.rm = TRUE)), 
+                    breaks = c(1.5, 2.5, 3.5, 4.5), 
+                    labels = c("1.5", "2.5", "3.5", "4.5")) +
+  theme(legend.position="none")
+
+mono_tet2_pd1_gsvaPlot %>% ggsave("mono_tet2_pd1_gsvaPlot_nolegend.svg", ., width=9, height=8)
+```
+
+```{r fig.width=5, fig.height=5}
+mono_tet2pd1_gsva <- fread("Data/Pathways/sigGSEA_byBroadCellTypemono_TET2_vs_WT_PD1mice.csv") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " ")) %>% mutate("Geneset" = "Insert Geneset Name") %>%
+  mutate(pathway = str_to_title(tolower(pathway))) %>% mutate(pathway = fct_reorder(pathway, NES, .fun = max))
+
+mono_tet2_pd1_gsvaPlot <- mono_tet2pd1_gsva %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(padj), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(0, 2.3), breaks = c(0, 0.6, 1.2, 1.8, 2.4)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(0, max(-log10(mono_tet2pd1_gsva$padj), na.rm = TRUE)), 
+                    breaks = c(0, 0.6, 1.2, 1.8, 2.4), 
+                    labels = c("0", "0.6", "1.2", "1.8", "2.4")) +
+  scale_color_gradient(low = "#72a0d6", high = "#1e3f66")
+
+(mono_tet2_pd1_gsvaPlot + theme(legend.position="none")) %>% ggsave("mono_tet2_pd1_gsvaPlot_dotplot_noLegend.svg", ., width=5, height=5)
+(mono_tet2_pd1_gsvaPlot) %>% ggsave("mono_tet2_pd1_gsvaPlot_dotplot_withLegend.svg", ., width=5, height=5)
+
+```
+
+```{r}
+### Load single-cell annotations
+MC38_TILs_TET2PD1_finalAnno <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+
+### Use orthologs() function from BABELGENE package to get mouse equivalents for human genes
+GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_DN <- orthologs(genes = (fread("Data/Pathways/T Cell Geneset/GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_DN.tsv") %>% 
+                                                                 pull("SYMBOL")), species = "mouse") %>% pull(symbol)
+GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_UP <- orthologs(genes = (fread("Data/Pathways/T Cell Geneset/GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_UP.tsv") %>% 
+                                                                 pull("SYMBOL")), species = "mouse") %>% pull(symbol)
+
+### Assign genesets to a list
+exhausted_vs_memory_CD8T <- list("CD8 T Exhausted vs Memory DN" = GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_DN,
+                                 "CD8 T Exhausted vs Memory UP" = GSE9650_EXHAUSTED_VS_MEMORY_CD8_TCELL_UP)
+
+### Run AUCell
+aucell_expRankings <- AUCell_buildRankings(MC38_TILs_TET2PD1_finalAnno@assays$RNA$counts, nCores=1, splitByBlocks=TRUE) 
+auc_mtx <- AUCell_calcAUC(exhausted_vs_memory_CD8T, aucell_expRankings, nCores=1)
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% rownames_to_column("cells") %>%
+  inner_join(., as.data.frame(t(getAUC(auc_mtx))) %>% rownames_to_column("cells"), by="cells") %>% column_to_rownames("cells")
+
+### Get an aggregate gene signature by subtracting UP from DN
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  mutate("CD8 T Exhausted vs Memory" = `CD8 T Exhausted vs Memory DN` - `CD8 T Exhausted vs Memory UP`)
+
+### Plot the results
+Exhausted_vs_Memory_CD8T <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  filter(str_detect(`Cell Type`, "CD8")) %>% filter(str_detect(`Condition`, "PD1")) %>%
+  ggboxplot(., "Condition", "CD8 T Exhausted vs Memory", title="", ylab="CD8 Memory vs Exhausted T Cell\nSignature Enrichment", xlab="", color="Condition",
+            font.x=17, font.y=17, font.title=14, font.legend=12, font.tickslab=15, order=c("WT_PD1", "TET2_PD1")) +
+  geom_quasirandom(aes(color=Condition), width=0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 12), legend.text=element_text(size=9),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 11)) +
+  stat_compare_means(comparisons=list(c("WT_PD1", "TET2_PD1")), size=6, tip.length=0.02) +
+  coord_cartesian(ylim = c(-0.1, 0.2)) + scale_color_manual(values = c("WT_PD1" = "black", "TET2_PD1" = "red"))
+
+### Save the results
+(Exhausted_vs_Memory_CD8T + theme(legend.position="none")) %>% ggsave("Exhausted_vs_Memory_Composite_CD8T.svg", ., width=4, height=5)
+```
+

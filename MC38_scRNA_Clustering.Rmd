@@ -1,0 +1,815 @@
+---
+###### TET2 MC38 SINGLE CELL CLUSTERING AND ANNOTATIONS
+###### Suraj Bansal
+--- 
+
+```{r include=FALSE}
+libraries <- c("Seurat", "dplyr", "SeuratDisk", "SeuratObject", "sctransform", "data.table", "reticulate", "stringr", "janitor", "tibble", "tidyr", "ggplot2", 
+               "babelgene", "tensorflow", "presto", "miloR", "corrplot", "RColorBrewer", "tensorflow", "ggpubr", "ggbeeswarm", "GSVA", "AUCell", "symphony",
+               "SingleCellExperiment", "cellassign", "scran", "scatter", "presto", "DEseq2", "fgsea")
+
+lapply(libraries, require, character.only=TRUE)
+```
+
+###### CREATE SEURAT OBJECT ##############################
+
+```{r}
+### MOUSE SEURAT OBJECT
+MC38_TILs_TET2PD1 <- readRDS("Data/RawData/MC38_TIL_Full_Singlets.rds")
+```
+
+```{r}
+### GENERATE CLUSTERS
+MC38_TILs_TET2PD1 <- SCTransform(MC38_TILs_TET2PD1, vst.flavor = "v2", method = "glmGamPoi")
+MC38_TILs_TET2PD1 <- RunPCA(MC38_TILs_TET2PD1, verbose=FALSE, npcs=30)
+MC38_TILs_TET2PD1 <- RunUMAP(MC38_TILs_TET2PD1, dims=1:30, verbose=FALSE)
+MC38_TILs_TET2PD1 <- FindNeighbors(MC38_TILs_TET2PD1, dims=1:30, verbose=FALSE)
+MC38_TILs_TET2PD1 <- FindClusters(MC38_TILs_TET2PD1, resolution=0.5, verbose=FALSE)
+png("sctransform_umap.png", width=700, height=600)
+DimPlot(MC38_TILs_TET2PD1, label = TRUE) + NoLegend()
+dev.off()
+```
+
+###### MARKER GENES ##############################
+
+```{r}
+### FINDMARKERGENES ON ALL CLUSTERS
+marker_genes <- FindAllMarkers(MC38_TILs_TET2PD1, only.pos=TRUE, min.pct=0.25, logfc.threshold=0.25)
+top_n_markers <- marker_genes %>% group_by(cluster) %>% top_n(n=5, wt=avg_log2FC)
+
+png("markergenes_heatmap.png", width=1000, height=1000)
+DoHeatmap(MC38_TILs_TET2PD1, features=top_n_markers$gene) + NoLegend()
+dev.off()
+png("markergenes_dotplot.png", width=1500, height=750)
+DotPlot(MC38_TILs_TET2PD1, features=c('Ccl2', 'Thbs1', 'Slpi', 'Cxcl10', 'Ms4a6d', 'H2-Ab1', 'H2-Eb1', 'H2-Aa', 'Ifitm1', 'Cd74', 'Lyz2', 'Hp', 'F13a1',
+                                      'Fn1', 'Chil3', 'Cd79a', 'Ebf1', 'Igkc', 'Ly6d', 'Cd79b', 'S100a9', 'S100a8', 'Cxcl2', 'Hcar2', 'G0s2', 'Cd3d', 
+                                      'Cd3e', 'Lat', 'Cd3g', 'Ms4a4b', 'Gzmc', 'Gzmd', 'Gzme', 'Xcl1', 'Gzmb', 'Gzma', 'Ctla2a','Nkg7', 'Ccl5', 'AW112010', 
+                                      'Tnfrsf4', 'Tnfrsf9', 'Icos', 'Ctla4', 'Tnfrsf18', 'Apoe', 'Gngt2', 'Apoc2', 'Gm42418', 'Ly6i', 'Gzmf', 'Cd8a', 'Cd8b1', 
+                                      'Gzmk', 'Fscn1', 'Ccr7', 'Cst3', 'Tmem123', 'Fabp5', 'C1qb', 'C1qa', 'C1qc', 'Ms4a7', 'Hist1h2ae', 'Stmn1', 'Hist1h1b',
+                                      'Hist1h2ap', 'Acp5', 'Hspa1a', 'Hspa1b', 'Hmox1', 'Hsp90aa1', 'Mt1', 'Siglech', 'Cox6a2', 'Klk1', 'Ccr9', 'Lars2',
+                                      'Prf1', 'AY036118', 'Hdc', 'Ccl3', 'Egr1', 'Ccl4', 'Ptgs2'),
+         cols = c("blue","red")) + xlab("Gene") + ylab("Cluster") + theme(axis.text.x=element_text(angle=90))
+dev.off()
+```
+
+###### LOAD PREVIOUS CLUSTERS ##############################
+
+```{r}
+### LOAD RAWDATA (PRE DOUBLET FILTERING)
+rawcounts <- read.csv("Data/RawData/MC38_TILs_rawdata_counts.csv") %>% column_to_rownames("X") %>% t() %>% as.data.frame()
+anno <- read.csv("Data/RawData/MC38_TILs_anno.csv") %>% column_to_rownames("X")
+seurat_obj <- CreateSeuratObject(rawcounts) %>% AddMetaData(., anno)
+seurat_obj <- SCTransform(seurat_obj, vst.flavor = "v2", method = "glmGamPoi")
+seurat_obj <- RunPCA(seurat_obj, verbose=FALSE, npcs=30)
+seurat_obj <- RunUMAP(seurat_obj, dims=1:30, verbose=FALSE)
+seurat_obj <- FindNeighbors(seurat_obj, dims=1:30, verbose=FALSE)
+seurat_obj <- FindClusters(seurat_obj, resolution=0.5, verbose=FALSE)
+old_clusters <- seurat_obj@meta.data %>% select("seurat_clusters") %>% dplyr::rename("old_clusters"="seurat_clusters") %>% rownames_to_column("cells") %>% 
+  mutate(old_clusters=as.integer(old_clusters)) %>% left_join(., as.data.frame(fread("rob_anno.csv")), by=c("old_clusters"="Cluster")) %>% dplyr::rename("Rob_anno"="Provisional annotation")
+```
+
+###### HUMAN SEURAT COUNTS ##############################
+
+```{r}
+### HUMAN RAWCOUNTS
+MC38_TILs_rawcounts_human <- read.csv("Data/RawData/MC38_TILs_rawdata_counts.csv") %>% column_to_rownames("X") %>% t()
+MC38_TILs_rawcounts_human <- MC38_TILs_rawcounts_human[, intersect(colnames(MC38_TILs_rawcounts_human), colnames(MC38_TILs_TET2PD1@assays$RNA@data))]
+MC38_TILs_anno_human <- read.csv("Data/RawData/MC38_TILs_anno.csv") %>% filter(X %in% colnames(MC38_TILs_TET2PD1@assays$RNA@data)) %>%
+  inner_join(., (MC38_TILs_TET2PD1@meta.data %>% select(seurat_clusters) %>% rownames_to_column("X")), by="X") %>% column_to_rownames("X")
+
+MC38_TILs_TET2PD1_human <- CreateSeuratObject(MC38_TILs_rawcounts_human) %>% AddMetaData(., MC38_TILs_anno_human)
+```
+
+###### CIBERSORTx PSEUDOBULKS ##############################
+
+```{r}
+### GENERATE PSEUDOBULKS FOR CIBERSORTX
+metadata <- MC38_TILs_TET2PD1_human@meta.data %>% select(seurat_clusters) %>% as.data.frame() %>% rownames_to_column(var="cell")
+gene_expression <- as.data.frame(t(GetAssayData(MC38_TILs_TET2PD1_human))) %>% rownames_to_column("cell")
+pseudobulk <- inner_join(metadata, gene_expression, by="cell") %>% column_to_rownames(var="cell") %>% group_by(seurat_clusters) %>% summarise_all(sum)
+pseudobulk <- pseudobulk %>% mutate(seurat_clusters = as.character(seurat_clusters)) %>%
+  mutate(unique_ID = paste0(seurat_clusters)) %>% select(-c("seurat_clusters")) %>% column_to_rownames("unique_ID")
+
+transcripts_hg38 <- data.table::fread("Data/RawData/GRCh38_transcript_lengths.txt") %>% `colnames<-`(c("ensg", "Gene", "transcript", "start", "stop")) %>%
+  mutate(len=stop-start) %>% group_by(Gene) %>% dplyr::rename(ENSG=ensg) %>% group_by(Gene) %>% summarise(median_len=median(len))
+counts_to_TPM <- function(data, transcript_lengths) {
+  merged_df <- data %>% inner_join(., transcript_lengths, by="Gene") %>% select("Gene", "median_len", everything())
+  TPM_data <- cbind(merged_df$Gene, (select(merged_df, -c("Gene", "median_len")) / (merged_df$median_len/1000)) %>% sweep(., 2, colSums(.), '/') * 1000000)
+  return(TPM_data)
+}
+
+pseudobulk <- pseudobulk %>% t() %>% as.data.frame() %>% rownames_to_column("Gene") %>% counts_to_TPM(., transcripts_hg38) %>% dplyr::rename("Gene"="merged_df$Gene")
+pseudobulk %>% write.table(., "Data/CIBERSORTx/pseudobulks.txt", sep = "\t", row.names=FALSE)
+```
+
+```{r}
+### LOAD AND PROCESS CIBERSORTX RESULTS
+cibersort_results <- fread("Data/CIBERSORTx/CIBERSORTx_results.csv") %>% column_to_rownames("Mixture") %>% select(-c("Correlation", "RMSE", "Absolute score (sig.score)", "P-value"))
+
+png("cibersort_results_corrplot.png", width=500, height=500)
+corrplot(cibersort_results %>% data.matrix(), method="circle", tl.cex=0.75, tl.col="black", cl.ratio=0.25, cl.cex=0.7, pch.cex = 1, 
+         is.corr=FALSE, col=colorRampPalette(brewer.pal(7, "Blues"))(100), col.lim=c(0,200))
+dev.off()
+
+celltype_avgs <- colMeans(cibersort_results)
+cluster_annotations <- apply(cibersort_results, 1, function(x) {
+  celltype_max_idx <- which.max(x)
+  celltype_max_name <- names(x)[celltype_max_idx]
+  celltype_max_prop <- x[celltype_max_idx]
+  return(paste(celltype_max_name, "(", round(celltype_max_prop, 2), ")"))
+})
+cibersort_results$cluster_annotation <- cluster_annotations
+```
+
+###### LOAD METATME RESULTS ##############################
+
+```{r}
+### METATME RESULTS
+metatime_anno <- seurat_obj@meta.data %>% select("MetaTiME") %>% rownames_to_column("cells")
+metatime_anno <- left_join(MC38_TILs_TET2PD1@meta.data %>% rownames_to_column("cells"), metatime_anno, by="cells") %>%
+  select(c("cells", "seurat_clusters", "MetaTiME")) %>% column_to_rownames("cells")
+```
+
+###### MYELOID LINEAGE SUBCLUSTERING ##############################
+
+```{r}
+### CREATE MYELOID CLUSTERS
+myeloid_cells <- subset(MC38_TILs_TET2PD1, subset = seurat_clusters %in% c(0, 1, 2, 4, 10, 13, 14, 16, 17, 19))
+myeloid_cells <- SCTransform(myeloid_cells, vst.flavor = "v2", method = "glmGamPoi")
+myeloid_cells <- RunPCA(myeloid_cells, verbose=FALSE, npcs=30)
+myeloid_cells <- RunUMAP(myeloid_cells, dims=1:30, verbose=FALSE)
+myeloid_cells <- FindNeighbors(myeloid_cells, dims=1:30, verbose=FALSE)
+myeloid_cells <- FindClusters(myeloid_cells, resolution=0.5, verbose=FALSE)
+png("myeloid_clusters.png", width=700, height=600)
+DimPlot(myeloid_cells, label = TRUE, label.size = 5) + NoLegend()
+dev.off()
+```
+
+```{r}
+### LOAD OLD MYELOID CLUSTERS
+old_myeloid_clusters <- seurat_obj@meta.data %>% select("seurat_clusters") %>% dplyr::rename("old_myeloid_clusters"="seurat_clusters") %>%
+  rownames_to_column("cells") %>% mutate(old_myeloid_clusters=as.integer(old_myeloid_clusters)) %>%
+  left_join(., as.data.frame(fread("rob_anno.csv")), by=c("old_myeloid_clusters"="Cluster")) %>% dplyr::rename("Rob_anno"="Provisional annotation")
+
+old_myeloid_clusters <- old_myeloid_clusters %>% mutate(Rob_anno = ifelse(old_myeloid_clusters==21, "monocyte Ly6c2 equivalent", Rob_anno))
+```
+
+```{r}
+### ADD METATIME ANNOTATIONS
+metatime_anno_myeloid <- seurat_obj@meta.data %>% select("MetaTiME") %>% rownames_to_column("cells")
+metatime_anno_myeloid <- left_join(myeloid_cells@meta.data %>% rownames_to_column("cells"), metatime_anno_myeloid, by="cells") %>%
+  select(c("cells", "seurat_clusters", "MetaTiME")) %>% column_to_rownames("cells")
+```
+
+```{r}
+### MAP ZHANG ANNOTATIONS
+myeloid_cells@meta.data$Zhang_2020_Annotations <- 
+  ifelse(myeloid_cells@meta.data$predicted_Cluster %>% str_detect("_CD4|_CD8|NK"), 'NA', myeloid_cells@meta.data$predicted_Cluster)
+
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% rownames_to_column("Cells") %>% 
+  left_join(., (metatime_anno_myeloid %>% rownames_to_column("Cells") %>% select("Cells", "MetaTiME")), by="Cells") %>% column_to_rownames("Cells")
+
+png("sctransform_umap_myeloid_zhang.png", width=700, height=600)
+DimPlot(subset(myeloid_cells, subset=Zhang_2020_Annotations!="NA"), group.by = "Zhang_2020_Annotations", label=TRUE, label.size=3) + 
+  theme(legend.text=element_text(size=7), legend.title=element_text(size=10))
+dev.off()
+```
+
+```{r}
+### MARKER GENES USING WILCOXAUC
+library(presto)
+top_myeloid_genes <- wilcoxauc(myeloid_cells, group_by="seurat_clusters")
+top_myeloid_genes <- top_myeloid_genes %>% mutate(group=as.integer(group)) %>% 
+  arrange(group, desc(auc)) %>% group_by(group) %>% slice_max(auc, n=10, with_ties=FALSE) %>%
+  select(feature, group, auc) %>% dplyr::rename("Gene" = "feature") %>% dplyr::rename("Seurat Cluster" = "group") %>% dplyr::rename("AUC"="auc")
+
+png("myeloid_markergenes_heatmap.png", width=1500, height=1500)
+DoHeatmap(myeloid_cells, features=top_myeloid_genes$Gene) + NoLegend()
+dev.off()
+```
+
+###### MYELOID CLUSTER SUBCLUSTERING ##############################
+
+###### CLUSTER 1 ##############################
+
+```{r}
+Zhang_MAC <- c("mM11_Macro-Mafb", "mM12_Macro-Maf", "mM13_Macro-Ccl22", "mM14_Macro-Mgl2", "mM15_Macro-Vegfa")
+Zhang_DC <- c("mM04_cDC2-Cd209a", "mM06_cDC1-Clec9a", "mM07_cDC1-Ccl22")
+
+DCvsMAC <- subset(myeloid_cells, subset=
+         (seurat_clusters %in% c("1", "5", "11") & Zhang_2020_Annotations %in% Zhang_DC) |
+         (seurat_clusters %in% c("1", "6", "9", "8", "0", "4") & Zhang_2020_Annotations %in% Zhang_MAC) )
+DCvsMAC@meta.data <- DCvsMAC@meta.data %>% 
+  mutate(CellType = ifelse(seurat_clusters %in% c("1", "5", "11") & Zhang_2020_Annotations %in% Zhang_DC, "DC",
+                           ifelse(seurat_clusters %in% c("1", "6", "9", "8", "0", "4") & Zhang_2020_Annotations %in% Zhang_MAC, "Mac", seurat_clusters))) %>% 
+  select(-seurat_clusters) %>% filter(CellType %in% c("DC", "Mac")) %>% mutate(CellType = as.factor(CellType))
+
+DCvsMAC_genes <- wilcoxauc(DCvsMAC, group_by="CellType")
+DCvsMAC_genes <- DCvsMAC_genes %>% arrange(group, desc(auc)) %>% group_by(group) %>% slice_max(auc, n=20, with_ties=FALSE) %>%
+  select(feature, group, auc) %>% dplyr::rename("Gene" = "feature") %>% dplyr::rename("CellType" = "group") %>% dplyr::rename("AUC"="auc")
+
+gene_list <- list(DC=DCvsMAC_genes %>% filter(CellType=="DC") %>% pull(Gene), MAC=DCvsMAC_genes %>% filter(CellType=="Mac") %>% pull(Gene))
+
+myeloid_cells <- AddModuleScore(myeloid_cells, gene_list)
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% rename("Cluster1" = "DC Signature", "Cluster2" = "Macrophage Signature 1") %>%
+  mutate("DCvsMac Signature" = `DC Signature` - `Macrophage Signature 1`) 
+
+my_colors <- rev(brewer.pal(n = 11, name = "RdBu"))
+FeaturePlot(myeloid_cells, features = "DCvsMac Signature", cols = my_colors)
+```
+
+```{r}
+cluster1 <- subset(myeloid_cells, subset=seurat_clusters == "1")
+cluster1 <- SCTransform(cluster1, vst.flavor = "v2", method = "glmGamPoi")
+cluster1 <- RunPCA(cluster1, verbose=FALSE, npcs=30)
+cluster1 <- RunUMAP(cluster1, dims=1:30, verbose=FALSE)
+cluster1 <- FindNeighbors(cluster1, dims=1:30, verbose=FALSE)
+cluster1 <- FindClusters(cluster1, resolution=0.5, verbose=FALSE)
+
+png("cluster1_subcluster.png", width=900, height=600)
+DimPlot(cluster1, reduction="umap", label=TRUE)
+dev.off()
+
+png("cluster1_dcvsmac.png", width=900, height=600)
+FeaturePlot(cluster1, features = "DCvsMac Signature", cols = my_colors)
+dev.off()
+
+png("cluster1_dc_boxplot.png", width=700, height=400)
+ggboxplot(cluster1@meta.data, "seurat_clusters", "DC Signature", title="Cluster 1 DC Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10)))
+dev.off()
+
+png("cluster1_mac_boxplot.png", width=700, height=400)
+ggboxplot(cluster1@meta.data, "seurat_clusters", "Macrophage Signature 1", title="Cluster 1 Macrophage Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10)))
+dev.off()
+
+png("cluster1_dcvsmac_boxplot.png", width=700, height=400)
+ggboxplot(cluster1@meta.data, "seurat_clusters", "DCvsMac Signature", title="Cluster 1 DCvsMAC Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10))) 
+dev.off()
+
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% rownames_to_column("Cell") %>% 
+  left_join(., cluster1@meta.data %>% select(seurat_clusters) %>%
+              rename("seurat_clusters" = "Cluster 1 Subclusters") %>% rownames_to_column("Cell")) %>%
+  column_to_rownames("Cell")
+
+png("cluster1_subcluster_mapped.png", width=900, height=600)
+DimPlot(myeloid_cells, group.by = "Cluster 1 Subclusters") +  theme(legend.text=element_text(size=7), legend.title=element_text(size=10))
+dev.off()
+```
+
+###### CLUSTER 0 ##############################
+
+```{r}
+Zhang_MAC <- c("mM11_Macro-Mafb", "mM12_Macro-Maf", "mM13_Macro-Ccl22", "mM14_Macro-Mgl2", "mM15_Macro-Vegfa")
+Zhang_MONO <- c("mM08_Mono-Ly6c2", "mM09_Mono-Nr4a1", "mM10_Mono-Itgal")
+
+MONOvsMAC <- subset(myeloid_cells, subset=
+         (seurat_clusters %in% c("0", "10", "2", "7") & Zhang_2020_Annotations %in% Zhang_MONO) |
+         (seurat_clusters %in% c("1", "6", "9", "8", "0", "4") & Zhang_2020_Annotations %in% Zhang_MAC) )
+MONOvsMAC@meta.data <- MONOvsMAC@meta.data %>% 
+  mutate(CellType = ifelse(seurat_clusters %in% c("0", "10", "2", "7") & Zhang_2020_Annotations %in% Zhang_MONO, "Mono",
+                           ifelse(seurat_clusters %in% c("1", "6", "9", "8", "0", "4") & Zhang_2020_Annotations %in% Zhang_MAC, "Mac", seurat_clusters))) %>% 
+  select(-seurat_clusters) %>% filter(CellType %in% c("Mono", "Mac")) %>% mutate(CellType = as.factor(CellType))
+
+MONOvsMAC_genes <- wilcoxauc(MONOvsMAC, group_by="CellType")
+MONOvsMAC_genes <- MONOvsMAC_genes %>% arrange(group, desc(auc)) %>% group_by(group) %>% slice_max(auc, n=20, with_ties=FALSE) %>%
+  select(feature, group, auc) %>% dplyr::rename("Gene" = "feature") %>% dplyr::rename("CellType" = "group") %>% dplyr::rename("AUC"="auc")
+
+gene_list <- list(Mono=MONOvsMAC_genes %>% filter(CellType=="Mono") %>% pull(Gene), MAC=MONOvsMAC_genes %>% filter(CellType=="Mac") %>% pull(Gene))
+
+myeloid_cells <- AddModuleScore(myeloid_cells, gene_list)
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% rename("Cluster1" = "Mono Signature", "Cluster2" = "Macrophage Signature 2") %>%
+  mutate("MONOvsMAC Signature" = `Mono Signature` - `Macrophage Signature 2`) 
+
+FeaturePlot(myeloid_cells, features = "MONOvsMAC Signature", cols = my_colors)
+```
+
+```{r}
+cluster0 <- subset(myeloid_cells, subset=seurat_clusters == "0")
+cluster0 <- SCTransform(cluster0, vst.flavor = "v2", method = "glmGamPoi")
+cluster0 <- RunPCA(cluster0, verbose=FALSE, npcs=30)
+cluster0 <- RunUMAP(cluster0, dims=1:30, verbose=FALSE)
+cluster0 <- FindNeighbors(cluster0, dims=1:30, verbose=FALSE)
+cluster0 <- FindClusters(cluster0, resolution=0.5, verbose=FALSE)
+
+png("cluster0_subcluster.png", width=900, height=600)
+DimPlot(cluster0, reduction="umap", label=TRUE)
+dev.off()
+
+png("cluster0_monovsmac.png", width=900, height=600)
+FeaturePlot(cluster0, features = "MONOvsMAC Signature", cols = my_colors)
+dev.off()
+
+png("cluster0_mono_boxplot.png", width=700, height=400)
+ggboxplot(cluster0@meta.data, "seurat_clusters", "Mono Signature", title="Cluster 0 Mono Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10)))
+dev.off()
+
+png("cluster0_mac_boxplot.png", width=700, height=400)
+ggboxplot(cluster0@meta.data, "seurat_clusters", "Macrophage Signature 2", title="Cluster 0 Macrophage Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10)))
+dev.off()
+
+png("cluster0_monovsmac_boxplot.png", width=700, height=400)
+ggboxplot(cluster0@meta.data, "seurat_clusters", "MONOvsMAC Signature", title="Cluster 0 MONOvsMAC Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10))) 
+dev.off()
+
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% rownames_to_column("Cell") %>% 
+  left_join(., cluster0@meta.data %>% select(seurat_clusters) %>%
+              rename("seurat_clusters" = "Cluster 0 Subclusters") %>% rownames_to_column("Cell")) %>%
+  column_to_rownames("Cell")
+
+png("cluster0_subcluster_mapped.png", width=900, height=600)
+DimPlot(myeloid_cells, group.by = "Cluster 0 Subclusters") + theme(legend.text=element_text(size=7), legend.title=element_text(size=10))
+dev.off()
+```
+
+###### CLUSTER 3 ##############################
+
+```{r}
+cluster3 <- subset(myeloid_cells, subset = seurat_clusters %in% c(3))
+cluster3 <- SCTransform(cluster3, vst.flavor = "v2", method = "glmGamPoi")
+cluster3 <- RunPCA(cluster3, verbose=FALSE, npcs=30)
+cluster3 <- RunUMAP(cluster3, dims=1:30, verbose=FALSE)
+cluster3 <- FindNeighbors(cluster3, dims=1:30, verbose=FALSE)
+cluster3 <- FindClusters(cluster3, resolution=0.1, verbose=FALSE)
+
+DimPlot(cluster3, reduction="umap", label=TRUE)
+png("cluster3_subcluster.png", width=900, height=600)
+DimPlot(cluster3, label = TRUE, label.size = 5) + NoLegend()
+dev.off()
+
+metatime_anno_cluster3 <- cluster3@meta.data %>% select(c("seurat_clusters", "MetaTiME"))
+
+cluster3@meta.data$Zhang_2020_Annotations <- ifelse(cluster3@meta.data$predicted_Cluster %>% 
+                                                             str_detect("_CD4|_CD8|NK"), 'NA', cluster3@meta.data$predicted_Cluster)
+cluster3@meta.data <- cluster3@meta.data %>% rownames_to_column("Cells") %>% 
+  left_join(., (metatime_anno_cluster3 %>% rownames_to_column("Cells") %>% 
+                  select("Cells", "MetaTiME")), by="Cells") %>% column_to_rownames("Cells")
+
+png("sctransform_umap_cluster3_zhang.png", width=900, height=600)
+DimPlot(subset(cluster3, subset=Zhang_2020_Annotations!="NA"), group.by = "Zhang_2020_Annotations", label=TRUE, label.size=3) + 
+  theme(legend.text=element_text(size=7), legend.title=element_text(size=10))
+dev.off()
+```
+
+```{r fig.height=20, fig.width=20}
+neutrophil_sig <- gmtPathways("Data/MSigDB Cell Scores/TABULA_MURIS_SENIS_LUNG_NEUTROPHIL_AGEING.v2023.1.Mm.gmt")$TABULA_MURIS_SENIS_LUNG_NEUTROPHIL_AGEING %>% list()
+mono1_sig <- gmtPathways("Data/MSigDB Cell Scores/TABULA_MURIS_SENIS_LUNG_INTERMEDIATE_MONOCYTE_AGEING.v2023.1.Mm.gmt")$TABULA_MURIS_SENIS_LUNG_INTERMEDIATE_MONOCYTE_AGEING %>% list()
+mono2_sig <- gmtPathways("Data/MSigDB Cell Scores/TABULA_MURIS_SENIS_LUNG_NON_CLASSICAL_MONOCYTE_AGEING.v2023.1.Mm.gmt")$TABULA_MURIS_SENIS_LUNG_NON_CLASSICAL_MONOCYTE_AGEING %>% list()
+
+FeaturePlot(cluster3, features=neutrophil_sig[[1]], ncol=4, cols=c("#edeef5", "#4D5E9E"))
+FeaturePlot(cluster3, features=mono1_sig[[1]], ncol=4, cols=c("#edeef5", "#4D5E9E"))
+FeaturePlot(cluster3, features=mono2_sig[[1]], ncol=6, cols=c("#edeef5", "#4D5E9E"))
+gene_list <- list(neutrophil=neutrophil_sig[[1]], monocyte=mono2_sig[[1]])
+
+cluster3 <- AddModuleScore(cluster3, gene_list)
+cluster3@meta.data <- cluster3@meta.data %>% rename("Cluster1" = "Neutrophil Signature", "Cluster2" = "Monocyte Signature") %>%
+  mutate("NEUTROvsMONO Signature" = `Neutrophil Signature` - `Monocyte Signature`) 
+```
+
+```{r}
+png("cluster3_neutrovsmono.png", width=900, height=600)
+FeaturePlot(cluster3, features = "NEUTROvsMONO Signature", cols = my_colors)
+dev.off()
+
+png("cluster3_neutrovsmono_boxplot.png", width=700, height=400)
+ggboxplot(cluster3@meta.data, "seurat_clusters", "NEUTROvsMONO Signature", title="Cluster 1 NEUTROvsMONO Signature", xlab="", ylab="Signature Enrichment",
+          color="seurat_clusters", font.x=11, font.y=11, font.title=13, font.legend=11, font.tickslab=10) +
+  geom_quasirandom(aes(color=seurat_clusters), width=0.3) +
+  theme(legend.key=element_blank(), legend.title=element_text(size=10), legend.text=element_text(size=8),
+        legend.key.size=unit(0.5, "cm"), axis.title.y=element_text(margin=margin(r = 10))) +
+  stat_compare_means(comparisons=list(c("0","1")), label="p.format", label.x=1.5)
+dev.off()
+
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% rownames_to_column("Cell") %>% 
+  left_join(., cluster3@meta.data %>% select(seurat_clusters) %>%
+              rename("seurat_clusters" = "Cluster 3 Subclusters") %>% rownames_to_column("Cell")) %>%
+  column_to_rownames("Cell")
+
+png("cluster3_subcluster_mapped.png", width=900, height=600)
+DimPlot(myeloid_cells, group.by = "Cluster 3 Subclusters") +  theme(legend.text=element_text(size=7), legend.title=element_text(size=10))
+dev.off()
+```
+
+###### CHECK DOUBLETS ##############################
+
+```{r, fig.width=20, fig.height=10}
+png("doublets.png", width=1200, height=400)
+FeaturePlot(myeloid_cells, features=c("scDblFinder.score", "scDblFinder.cxds_score", "scrublet_score"), ncol=3, cols=c("#edeef5", "#4D5E9E"))
+dev.off()
+```
+
+```{r}
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>%
+  mutate(new_clusters = ifelse(seurat_clusters == 0, paste0(seurat_clusters, "_", `Cluster 0 Subclusters`),
+                               ifelse(seurat_clusters == 1, paste0(seurat_clusters, "_", `Cluster 1 Subclusters`),
+                                      ifelse(seurat_clusters==3, paste0(seurat_clusters, "_", `Cluster 3 Subclusters`), (as.integer(seurat_clusters) -1))))) 
+png("umap_subcluster_mapped_new_only.png", width=900, height=600)
+DimPlot(myeloid_cells, group.by = "new_clusters", label = TRUE, label.size = 3) + NoLegend()
+dev.off()
+
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% mutate(Zhang_Anno_Subclusters = 
+                                     ifelse(new_clusters %>% str_detect("_"), Zhang_2020_Annotations, NA))
+png("umap_subcluster_Zhang_overlay.png", width=900, height=600)
+DimPlot(subset(myeloid_cells, subset=Zhang_2020_Annotations!="NA"), group.by = "Zhang_Anno_Subclusters", label=FALSE, label.size=3) + 
+  theme(legend.text=element_text(size=7), legend.title=element_text(size=10))
+dev.off()
+
+myeloid_subclusters <- subset(myeloid_cells, new_clusters %>% str_detect("_"))
+myeloid_subclusters@meta.data <- myeloid_subclusters@meta.data %>% filter(new_clusters %>% str_detect("_"))
+
+top_myeloid_subclustered_genes <- wilcoxauc(myeloid_subclusters, group_by="new_clusters")
+top_myeloid_subclustered_genes <- top_myeloid_subclustered_genes %>% arrange(group, desc(auc)) %>% group_by(group) %>% slice_max(auc, n=10, with_ties=FALSE) %>%
+  select(feature, group, auc) %>% dplyr::rename("Gene" = "feature") %>% dplyr::rename("new_clusters" = "group") %>% dplyr::rename("AUC"="auc")
+
+png("myeloid_subclusters_markergenes_heatmap.png", width=1500, height=1500)
+DoHeatmap(myeloid_subclusters, group.by="new_clusters", features=top_myeloid_subclustered_genes$Gene) + NoLegend() + theme(axis.text.y = element_text(size=16))
+dev.off()
+
+png("sctransform_umap_myeloidHighlight.png", width=700, height=600)
+DimPlot(MC38_TILs_TET2PD1, group.by="seurat_clusters", 
+        cells.highlight=colnames(MC38_TILs_TET2PD1)[which(MC38_TILs_TET2PD1$seurat_clusters %in% c(0, 1, 2, 4, 10, 13, 14, 16, 17, 19))], 
+        cols.highlight = "#4D5E9E", label=TRUE) + NoLegend() + theme(plot.title = element_blank())
+dev.off()
+
+### SUBCLUSTER HIGHLIGHT: REPLACE WITH ANY CLUSTER
+png("clusterHighlight.png", width=700, height=600)
+DimPlot(myeloid_cells, group.by="seurat_clusters", 
+        cells.highlight=colnames(myeloid_cells)[which(myeloid_cells$seurat_clusters == 14)], 
+        cols.highlight = "#4D5E9E", label=TRUE) + NoLegend() + theme(plot.title = element_blank())
+dev.off()
+```
+
+###### REANNOTATE MYELOID LINEAGE ##############################
+
+```{r}
+### MYELOID UMAP WITH LABELS
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% 
+  mutate(Final_Clusters = ifelse(new_clusters %in% c("0_1", "0_2"), "UK Monocyte",
+                                 ifelse(new_clusters %in% c("0_0", "0_3"), "UK Macrophage",
+                                        ifelse(new_clusters %in% c("1_0", "1_1", "1_2", "1_4"), "Classical Dendritic Cells 2",
+                                               ifelse(new_clusters %in% c("1_3"), "APC Macrophages",
+                                                      ifelse(new_clusters == "3_0", "Granulocyte-MDSC",
+                                                             ifelse(new_clusters == "3_1", "Monocyte-MDSC",
+                                                                    ifelse(new_clusters == "2", "Ccl6+ Non-Classical Monocytes",
+                                                                           ifelse(new_clusters == "4", "Immunosuppressive Macrophages",
+                                                                                  ifelse(new_clusters == "5", "Ccr7+ Classical Dendritic Cells 1",
+                                                                                         ifelse(new_clusters == "6", "C1q+ Macrophages",
+                                                                                                ifelse(new_clusters == "7", "Non-Classical Monocytes",
+                                                                                                       ifelse(new_clusters == "8", "Alternatively Activated Macrophages",
+                                                                                                              ifelse(new_clusters == "9", "Ccl5+ Macrophages",
+                                                                                                                     ifelse(new_clusters == "10", "Stress Responsive Monocytes",
+                                                                                                                            ifelse(new_clusters == "11", "Classical Dendritic Cells 1",
+                                                                                                                                   ifelse(new_clusters == "12", "Plasmacytoid Dendritic Cells",
+                                                                                                                                          ifelse(new_clusters == "13", "Doublets",
+                                                                                                                                                 ifelse(new_clusters == "14", "Mast Cells",
+                                                                                                                                                        new_clusters)))))))))))))))))))
+
+myeloid_cells@meta.data <- myeloid_cells@meta.data %>% select(-c(`DC Signature`:Zhang_Anno_Subclusters))
+
+png("newClusters.png", width=800, height=600)
+DimPlot(myeloid_cells, group.by = "Final_Clusters") + theme(legend.text=element_text(size=10), legend.title=element_text(size=10))
+dev.off()
+```
+
+###### COMBINE WITH LYMPHOID LINEAGE ##############################
+
+```{r}
+MC38_TILs_TET2PD1_finalAnno <- CreateSeuratObject(counts = MC38_TILs_TET2PD1@assays$RNA@counts)
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% 
+  mutate("Seurat Cluster" = MC38_TILs_TET2PD1@meta.data$seurat_clusters) %>%
+  mutate("Genotype" = MC38_TILs_TET2PD1@meta.data$genotype) %>%
+  mutate("Treatment" = MC38_TILs_TET2PD1@meta.data$treatment) %>%
+  mutate("Condition" = paste0(Genotype, "_", Treatment)) %>% rownames_to_column("Cell") %>% 
+  left_join(., fread("MC38_TILs_CellType_TempLabels_T.csv"), by="Cell") %>% 
+  left_join(., myeloid_cells@meta.data %>% rownames_to_column("Cell") %>% select(c("Cell", "Final_Clusters")), by="Cell") %>%
+  column_to_rownames("Cell") %>% mutate(Final_Clusters = ifelse(grepl("CD4|CD8", CellType_Temp), "", Final_Clusters)) %>%
+  mutate(Final_Clusters = ifelse(CellType_Temp %in% c("Double Negative T", "T - Unk1", "T - Unk2", "T Regulatory"), "", Final_Clusters)) %>%
+  mutate(CellType_Temp = ifelse(grepl("Mono|Mac|cDC|pDC|Doublet|Basophil", CellType_Temp), "", CellType_Temp)) %>%
+  mutate(Final_Annotations = ifelse((is.na(CellType_Temp) | CellType_Temp == "") &
+                                      !(is.na(Final_Clusters) |Final_Clusters == ""),
+                                    Final_Clusters, ifelse(!(is.na(CellType_Temp) | CellType_Temp == "") &
+                                                             (is.na(Final_Clusters) | Final_Clusters == ""), CellType_Temp, ""))) %>%
+  mutate(Final_Annotations = ifelse(row.names(.) == "WT_PD1_m120-CTGTTTAGTAAGGGAA-1", "Stress Responsive Monocytes", Final_Annotations)) %>%
+  filter(!Final_Annotations == "") %>% filter(!(is.na(CellType_Temp) | CellType_Temp == "") |
+                                               !(is.na(Final_Clusters) | Final_Clusters == "")) %>%
+  select(-c("orig.ident", "nCount_RNA", "nFeature_RNA", "CellType_Temp", "Final_Clusters")) %>%
+  mutate(Final_Annotations = str_replace_all(Final_Annotations, c("B"="B Cell", "CD4"="CD4 T", "CD8"="CD8 T", "NK" = "Natural Killer")))
+MC38_TILs_TET2PD1_finalAnno <- subset(MC38_TILs_TET2PD1_finalAnno, subset=Final_Annotations!="Doublets")
+MC38_TILs_TET2PD1_finalAnno@meta.data <- MC38_TILs_TET2PD1_finalAnno@meta.data %>% select(c("Genotype", "Treatment", "Condition", "Final_Annotations")) %>% 
+  dplyr::rename("Cell Type" = "Final_Annotations")
+```
+
+```{r fig.width=9, fig.height=6}
+MC38_TILs_TET2PD1_finalAnno <- CreateSeuratObject(counts = MC38_TILs_TET2PD1_finalAnno@assays$RNA@counts, meta.data = MC38_TILs_TET2PD1_finalAnno@meta.data)
+MC38_TILs_TET2PD1_finalAnno <- SCTransform(MC38_TILs_TET2PD1_finalAnno, vst.flavor = "v2", method = "glmGamPoi")
+MC38_TILs_TET2PD1_finalAnno <- RunPCA(MC38_TILs_TET2PD1_finalAnno, verbose=FALSE, npcs=30)
+MC38_TILs_TET2PD1_finalAnno <- RunUMAP(MC38_TILs_TET2PD1_finalAnno, dims=1:30, verbose=FALSE)
+MC38_TILs_TET2PD1_finalAnno <- FindNeighbors(MC38_TILs_TET2PD1_finalAnno, dims=1:30, verbose=FALSE)
+MC38_TILs_TET2PD1_finalAnno <- FindClusters(MC38_TILs_TET2PD1_finalAnno, resolution=0.5, verbose=FALSE)
+DimPlot(MC38_TILs_TET2PD1_finalAnno, reduction="umap", label=TRUE)
+
+png("FinalClusters.png", width=1100, height=650)
+DimPlot(MC38_TILs_TET2PD1_finalAnno, group.by = "Cell Type") +  theme(legend.text=element_text(size=9), legend.title=element_text(size=10))
+dev.off()
+```
+
+###### RECLUSTER EVERYTHING ##############################
+
+```{r fig.width=16}
+MC38_TILs_TET2PD1_finalAnno <- readRDS("MC38_TILs_TET2PD1_finalAnno.rds")
+seurat_obj <- RunPCA(MC38_TILs_TET2PD1_finalAnno, verbose=FALSE, npcs=30)
+seurat_obj <- RunUMAP(seurat_obj, dims=1:30, verbose=FALSE)
+seurat_obj <- FindNeighbors(seurat_obj, dims=1:30, verbose=FALSE)
+seurat_obj <- FindClusters(seurat_obj, resolution=2.5, verbose=FALSE)
+DimPlot(seurat_obj, label = TRUE) + NoLegend()
+DimPlot(seurat_obj, group.by="Cell Type")
+seurat_obj@meta.data <- seurat_obj@meta.data %>% select(c(Genotype, Treatment, Condition, `Cell Type`, seurat_clusters)) %>%
+  mutate(seurat_clusters = as.character(seurat_clusters))
+```
+
+
+```{r}
+cluster1 <- subset(seurat_obj, seurat_clusters == 1)
+cluster1 <- RunPCA(cluster1, verbose=FALSE, npcs=30)
+cluster1 <- RunUMAP(cluster1, dims=1:30, verbose=FALSE)
+cluster1 <- FindNeighbors(cluster1, dims=1:30, verbose=FALSE)
+cluster1 <- FindClusters(cluster1, resolution=0.3, verbose=FALSE)
+cluster1@meta.data <- cluster1@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster1, label = TRUE) + NoLegend()
+DimPlot(cluster1, group.by="Cell Type")
+```
+
+```{r}
+cluster4 <- subset(seurat_obj, seurat_clusters == 4)
+cluster4 <- RunPCA(cluster4, verbose=FALSE, npcs=30)
+cluster4 <- RunUMAP(cluster4, dims=1:30, verbose=FALSE)
+cluster4 <- FindNeighbors(cluster4, dims=1:30, verbose=FALSE)
+cluster4 <- FindClusters(cluster4, resolution=0.3, verbose=FALSE)
+cluster4@meta.data <- cluster4@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster4, label = TRUE) + NoLegend()
+DimPlot(cluster4, group.by="Cell Type")
+```
+
+```{r}
+cluster6 <- subset(seurat_obj, seurat_clusters == 6)
+cluster6 <- RunPCA(cluster6, verbose=FALSE, npcs=30)
+cluster6 <- RunUMAP(cluster6, dims=1:30, verbose=FALSE)
+cluster6 <- FindNeighbors(cluster6, dims=1:30, verbose=FALSE)
+cluster6 <- FindClusters(cluster6, resolution=0.2, verbose=FALSE)
+cluster6@meta.data <- cluster6@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster6, label = TRUE) + NoLegend()
+DimPlot(cluster6, group.by="Cell Type")
+```
+
+```{r}
+cluster7 <- subset(seurat_obj, seurat_clusters == 7)
+cluster7 <- RunPCA(cluster7, verbose=FALSE, npcs=30)
+cluster7 <- RunUMAP(cluster7, dims=1:30, verbose=FALSE)
+cluster7 <- FindNeighbors(cluster7, dims=1:30, verbose=FALSE)
+cluster7 <- FindClusters(cluster7, resolution=0.2, verbose=FALSE)
+cluster7@meta.data <- cluster7@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster7, label = TRUE) + NoLegend()
+DimPlot(cluster7, group.by="Cell Type")
+```
+
+
+```{r}
+cluster11 <- subset(seurat_obj, seurat_clusters == 11)
+cluster11 <- RunPCA(cluster11, verbose=FALSE, npcs=30)
+cluster11 <- RunUMAP(cluster11, dims=1:30, verbose=FALSE)
+cluster11 <- FindNeighbors(cluster11, dims=1:30, verbose=FALSE)
+cluster11<- FindClusters(cluster11, resolution=0.2, verbose=FALSE)
+cluster11@meta.data <- cluster11@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster11, label = TRUE) + NoLegend()
+DimPlot(cluster11, group.by="Cell Type")
+```
+
+```{r}
+cluster14 <- subset(seurat_obj, seurat_clusters == 14)
+cluster14 <- RunPCA(cluster14, verbose=FALSE, npcs=30)
+cluster14 <- RunUMAP(cluster14, dims=1:30, verbose=FALSE)
+cluster14 <- FindNeighbors(cluster14, dims=1:30, verbose=FALSE)
+cluster14<- FindClusters(cluster14, resolution=0.2, verbose=FALSE)
+cluster14@meta.data <- cluster14@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster14, label = TRUE) + NoLegend()
+DimPlot(cluster14, group.by="Cell Type")
+```
+
+```{r}
+cluster24 <- subset(seurat_obj, seurat_clusters == 24)
+cluster24 <- RunPCA(cluster24, verbose=FALSE, npcs=30)
+cluster24 <- RunUMAP(cluster24, dims=1:30, verbose=FALSE)
+cluster24 <- FindNeighbors(cluster24, dims=1:30, verbose=FALSE)
+cluster24<- FindClusters(cluster24, resolution=0.4, verbose=FALSE)
+cluster24@meta.data <- cluster24@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster24, label = TRUE) + NoLegend()
+DimPlot(cluster24, group.by="Cell Type")
+```
+
+```{r}
+cluster27 <- subset(seurat_obj, seurat_clusters == 27)
+cluster27 <- RunPCA(cluster27, verbose=FALSE, npcs=30)
+cluster27 <- RunUMAP(cluster27, dims=1:30, verbose=FALSE)
+cluster27 <- FindNeighbors(cluster27, dims=1:30, verbose=FALSE)
+cluster27<- FindClusters(cluster27, resolution=0.3, verbose=FALSE)
+cluster27@meta.data <- cluster27@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster27, label = TRUE) + NoLegend()
+DimPlot(cluster27, group.by="Cell Type")
+```
+
+```{r}
+cluster33 <- subset(seurat_obj, seurat_clusters == 33)
+cluster33 <- RunPCA(cluster33, verbose=FALSE, npcs=30)
+cluster33 <- RunUMAP(cluster33, dims=1:30, verbose=FALSE)
+cluster33 <- FindNeighbors(cluster33, dims=1:30, verbose=FALSE)
+cluster33<- FindClusters(cluster33, resolution=0.2, verbose=FALSE)
+cluster33@meta.data <- cluster33@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster33, label = TRUE) + NoLegend()
+DimPlot(cluster33, group.by="Cell Type")
+```
+
+```{r}
+cluster36 <- subset(seurat_obj, seurat_clusters == 36)
+cluster36 <- RunPCA(cluster36, verbose=FALSE, npcs=30)
+cluster36 <- RunUMAP(cluster36, dims=1:30, verbose=FALSE)
+cluster36 <- FindNeighbors(cluster36, dims=1:30, verbose=FALSE)
+cluster36<- FindClusters(cluster36, resolution=0.2, verbose=FALSE)
+cluster36@meta.data <- cluster36@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster36, label = TRUE) + NoLegend()
+DimPlot(cluster36, group.by="Cell Type")
+```
+
+```{r}
+cluster38 <- subset(seurat_obj, seurat_clusters == 38)
+cluster38 <- RunPCA(cluster38, verbose=FALSE, npcs=30)
+cluster38 <- RunUMAP(cluster38, dims=1:30, verbose=FALSE)
+cluster38 <- FindNeighbors(cluster38, dims=1:30, verbose=FALSE)
+cluster38<- FindClusters(cluster38, resolution=0.5, verbose=FALSE)
+cluster38@meta.data <- cluster38@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster38, label = TRUE) + NoLegend()
+DimPlot(cluster38, group.by="Cell Type")
+```
+
+```{r}
+cluster40 <- subset(seurat_obj, seurat_clusters == 40)
+cluster40 <- RunPCA(cluster40, verbose=FALSE, npcs=30)
+cluster40 <- RunUMAP(cluster40, dims=1:30, verbose=FALSE)
+cluster40 <- FindNeighbors(cluster40, dims=1:30, verbose=FALSE)
+cluster40<- FindClusters(cluster40, resolution=0.7, verbose=FALSE)
+cluster40@meta.data <- cluster40@meta.data %>% select(Genotype:seurat_clusters)
+DimPlot(cluster40, label = TRUE) + NoLegend()
+DimPlot(cluster40, group.by="Cell Type")
+```
+
+```{r}
+seurat_obj@meta.data <- seurat_obj@meta.data %>% 
+  mutate(seurat_clusters = ifelse(seurat_clusters == "0", "Immunosuppressive Macrophages", 
+                                  ifelse(seurat_clusters == "2", "B Cells", 
+                                         ifelse(seurat_clusters == "3", "Ccl6+ Non-Classical Monocytes", 
+                                                ifelse(seurat_clusters == "5", "UK Monocytes", 
+                                                            ifelse(seurat_clusters == "8", "Granulocyte-MDSCs", 
+                                                                   ifelse(seurat_clusters == "9", "Natural Killer 1", 
+                                                                          ifelse(seurat_clusters == "10", "Classical Dendritic Cells 2", 
+                                                                                 ifelse(seurat_clusters == "12", "Natural Killer 1", 
+                                                                                        ifelse(seurat_clusters == "13", "CD8 T Exhausted",
+                                                                                               seurat_clusters))))))))))
+seurat_obj@meta.data <- seurat_obj@meta.data %>% 
+  mutate(seurat_clusters = ifelse(seurat_clusters == "15", "Ccl6+ Non-Classical Monocytes", 
+                                  ifelse(seurat_clusters == "16", "APC Macrophages", 
+                                         ifelse(seurat_clusters == "17", "Granulocyte-MDSCs", 
+                                                ifelse(seurat_clusters == "18", "B Cells", 
+                                                       ifelse(seurat_clusters == "19", "Classical Dendritic Cells 2",
+                                                              ifelse(seurat_clusters == "20", "Natural Killer 1", 
+                                                                     ifelse(seurat_clusters == "21", "Natural Killer 1", 
+                                                                            ifelse(seurat_clusters == "22", "Immunosuppressive Macrophages", 
+                                                                                   ifelse(seurat_clusters == "23", "Monocyte-MDSCs", 
+                                                                                          ifelse(seurat_clusters == "25", "C1q+ Macrophages",
+                                                                                                 seurat_clusters)))))))))))
+
+seurat_obj@meta.data <- seurat_obj@meta.data %>% 
+  mutate(seurat_clusters = ifelse(seurat_clusters == "26", "Alternatively Activated Macrophages", 
+                                  ifelse(seurat_clusters == "28", "Ccr7+ Classical Dendritic Cells 1", 
+                                         ifelse(seurat_clusters == "29", "Ccr7+ Classical Dendritic Cells 1", 
+                                                ifelse(seurat_clusters == "30", "Stress Responsive Monocytes", 
+                                                       ifelse(seurat_clusters == "31", "Natural Killer 2",
+                                                              ifelse(seurat_clusters == "32", "Non-Classical Monocytes", 
+                                                                     ifelse(seurat_clusters == "34", "Classical Dendritic Cells 2", 
+                                                                            ifelse(seurat_clusters == "35", "CD4 T Naive", 
+                                                                                   ifelse(seurat_clusters == "37", "Plasmacytoid Dendritic Cells", 
+                                                                                          ifelse(seurat_clusters == "39", "C1q+ Macrophages",
+                                                                                                 seurat_clusters)))))))))))
+
+seurat_obj@meta.data <- seurat_obj@meta.data %>% 
+  mutate(seurat_clusters = ifelse(seurat_clusters == "41", "Ccl6+ Non-Classical Monocytes", 
+                                         ifelse(seurat_clusters == "42", "B Cells", 
+                                                ifelse(seurat_clusters == "43", "B Cells", 
+                                                       ifelse(seurat_clusters == "44", "Mast Cells", 
+                                                              ifelse(seurat_clusters == "45", "Mast Cells", seurat_clusters))))))
+```
+
+```{r}
+cluster1_anno <- cluster1@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "UK Macrophages",
+                                  ifelse(seurat_clusters == 1, "UK Monocytes",
+                                         ifelse(seurat_clusters == 2, "UK Macrophages", seurat_clusters)))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster1" = "seurat_clusters")
+cluster4_anno <- cluster4@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "UK Macrophages",
+                                  ifelse(seurat_clusters == 1, "UK Macrophages",
+                                         ifelse(seurat_clusters == 2, "Ccl5+ Macrophages", seurat_clusters)))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster4" = "seurat_clusters")
+cluster6_anno <- cluster6@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "T Regulatory",
+                                  ifelse(seurat_clusters == 1, "CD4 T Exhausted", seurat_clusters))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster6" = "seurat_clusters")
+cluster7_anno <- cluster7@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "Natural Killer 1",
+                                  ifelse(seurat_clusters == 1, "Natural Killer 1", seurat_clusters))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster7" = "seurat_clusters")
+cluster11_anno <- cluster11@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "Double Negative T",
+                                  ifelse(seurat_clusters == 1, "CD8 T Naive",
+                                         ifelse(seurat_clusters == 2, "CD8 T Naive", 
+                                                ifelse(seurat_clusters == 3, "CD8 T Naive", seurat_clusters))))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster11" = "seurat_clusters")
+cluster14_anno <- cluster14@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "CD8 T Early Effector",
+                                  ifelse(seurat_clusters == 1, "CD8 T Late Effector",
+                                         ifelse(seurat_clusters == 2, "CD8 T Late Effector", seurat_clusters)))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster14" = "seurat_clusters")
+cluster24_anno <- cluster24@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "CD4 T Memory",
+                                  ifelse(seurat_clusters == 1, "CD4 T Naive",
+                                         ifelse(seurat_clusters == 2, "CD4 T IFN Responsive", 
+                                                ifelse(seurat_clusters == 3, "T - Unk2", seurat_clusters))))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster24" = "seurat_clusters")
+cluster27_anno <- cluster27@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "Classical Dendritic Cells 1",
+                                  ifelse(seurat_clusters == 1, "Classical Dendritic Cells 2", seurat_clusters))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster27" = "seurat_clusters")
+cluster33_anno <- cluster33@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "Natural Killer Cycling",
+                                  ifelse(seurat_clusters == 1, "CD8 T Cycling", seurat_clusters))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster33" = "seurat_clusters")
+cluster36_anno <- cluster36@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "Ccl6+ Non-Classical Monocytes",
+                                  ifelse(seurat_clusters == 1, "UK Monocytes", seurat_clusters))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster36" = "seurat_clusters")
+cluster38_anno <- cluster38@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "T Regulatory",
+                                  ifelse(seurat_clusters == 1, "Natural Killer 2",
+                                         ifelse(seurat_clusters == 2, "T - Unk1", seurat_clusters)))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster38" = "seurat_clusters")
+cluster40_anno <- cluster40@meta.data %>% select(seurat_clusters) %>%
+  mutate(seurat_clusters = ifelse(seurat_clusters == 0, "UK Macrophages",
+                                  ifelse(seurat_clusters == 1, "UK Monocytes", seurat_clusters))) %>% 
+  rownames_to_column("cells") %>% dplyr::rename("subcluster40" = "seurat_clusters")
+
+seurat_obj@meta.data <- seurat_obj@meta.data %>% rownames_to_column("cells") %>% 
+  left_join(., cluster1_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 1, subcluster1, seurat_clusters)) %>%
+  left_join(., cluster4_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 4, subcluster4, seurat_clusters)) %>%
+  left_join(., cluster6_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 6, subcluster6, seurat_clusters)) %>%
+  left_join(., cluster7_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 7, subcluster7, seurat_clusters)) %>%
+  left_join(., cluster11_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 11, subcluster11, seurat_clusters)) %>%
+  left_join(., cluster14_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 14, subcluster14, seurat_clusters)) %>%
+  left_join(., cluster24_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 24, subcluster24, seurat_clusters)) %>%
+  left_join(., cluster27_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 27, subcluster27, seurat_clusters)) %>%
+  left_join(., cluster33_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 33, subcluster33, seurat_clusters)) %>%
+  left_join(., cluster36_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 36, subcluster36, seurat_clusters)) %>%
+  left_join(., cluster38_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 38, subcluster38, seurat_clusters)) %>%
+  left_join(., cluster40_anno, by="cells") %>% mutate(seurat_clusters = ifelse(seurat_clusters == 40, subcluster40, seurat_clusters)) %>%
+  column_to_rownames("cells") %>% select(c("Genotype":"Condition", "seurat_clusters")) %>% dplyr::rename("Cell Type" = "seurat_clusters")
+
+seurat_obj@meta.data <- seurat_obj@meta.data %>% 
+  mutate("Cell Type" = ifelse(`Cell Type` == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(`Cell Type` == "CD8 T Late Effector", "CD8 T Effector", `Cell Type`)))
+```
+
+```{r}
+saveRDS(seurat_obj, file="Data/MC38_TILs_TET2PD1_Jan8.rds")
+```
+
+

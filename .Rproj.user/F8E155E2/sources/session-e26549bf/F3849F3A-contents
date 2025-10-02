@@ -1,0 +1,281 @@
+---
+###### TET2 MC38 SINGLE CELL ANALYSIS: FIGURE GENERATION
+###### Suraj Bansal
+--- 
+
+```{r include=FALSE}
+libraries <- c("Seurat", "dplyr", "SeuratDisk", "SeuratObject", "data.table", "stringr", "janitor", "tibble", "tidyverse", "tidyr", "ggplot2", 
+               "babelgene", "presto", "miloR", "RColorBrewer", "ggpubr", "ggbeeswarm",  "GSVA", "AUCell", "symphony", "SingleCellExperiment", "DEseq2", "fgsea")
+
+lapply(libraries, require, character.only=TRUE)
+```
+
+```{r}
+MC38_TILs_TET2PD1 <- readRDS("Data/MC38_TILs_TET2PD1_Jan8.rds")
+
+MC38_TILs_TET2PD1@meta.data <- MC38_TILs_TET2PD1@meta.data %>% mutate("Cell Type" = ifelse(`Cell Type` == "T Regulatory", "CD4 T Regulatory", 
+                                                            ifelse(`Cell Type` == "T - Unk1", "T Undefined 1",
+                                                                   ifelse(`Cell Type` == "T - Unk2", "T Undefined 2", 
+                                                                          ifelse(`Cell Type` == "UK Macrophages", "Undefined Macrophages",
+                                                                                 ifelse(`Cell Type` == "UK Monocytes", "Undefined Monocytes", `Cell Type`))))))
+```
+
+###### FIGURE 3B ##############################
+
+```{r}
+umap_clusters <- DimPlot(MC38_TILs_TET2PD1, group.by="Cell Type") +  
+  theme(legend.text=element_text(size=20), legend.title=element_text(size=12), plot.title=element_blank()) +
+  guides(color=guide_legend(override.aes=list(size=4), ncol=2,
+                            keywidth = unit(1, 'cm'), keyheight = unit(1, 'cm')))
+
+umap_clusters %>% ggsave("May 5 Figures/3B.svg", ., width=12, height=8)
+```
+
+###### FIGURE 3C ##############################
+
+```{r fig.height = 7, fig.width=12}
+fread("Data/MILO/TET2_Suraj_Lymphoid_composition.csv") %>% pull("Genotype") %>% table()
+
+milo_data <- fread("Data/MILO/TET2_Suraj_Lymphoid_composition.csv") %>% 
+  mutate("Lineage" = factor("Lymphoid")) %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(nhood_annotation == "T Regulatory", "CD4 T Regulatory",
+                                            ifelse(nhood_annotation == "T - Unk1", "T Undefined 1", 
+                                                   ifelse(nhood_annotation == "CD8 T Late Effector", "CD8 T Effector", nhood_annotation))))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "CD4"), "CD4 T",
+                                    ifelse(str_detect(`nhood_annotation`, "CD8"), "CD8 T",
+                                           ifelse(str_detect(`nhood_annotation`, "Natural Killer"), "Natural Killer",
+                                                  ifelse(str_detect(`nhood_annotation`, "B"), "B", 
+                                                         ifelse(`nhood_annotation` %in% c("T Undefined 1", "Double Negative T"), "T Other",
+                                                                `nhood_annotation`)))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("B", "Natural Killer", "CD4 T", "CD8 T", "T Other"))) %>%
+  mutate("Genotype" = factor(Genotype, levels=c("WildType", "TET2")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.5, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') +  xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) +  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  ggpubr::stat_compare_means(label='p.signif', size=7, label.y=2.9) + facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + 
+  ylim(-3, 3) + theme(axis.text.y=element_text(size=20), axis.title.y=element_text(size=20), axis.text.x=element_text(size=20), strip.text=element_text(size=18)) +
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 23)) + scale_fill_manual(values = c("WildType" = "#333333", "TET2" = "red"))
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("May 5 Figures/3C.svg", ., width=12, height=8)
+```
+
+
+###### FIGURE 3D ##############################
+
+```{r}
+TCR_clonotypes <- fread("Data/TCR Clonotypes/MC38_TILs_TET2PD1_TCRclonotypes.csv") %>% 
+  mutate("Cell Type" = ifelse(`Cell Type` == "CD8 T Early Effector", "CD8 T Memory",
+                                     ifelse(`Cell Type` == "CD8 T Late Effector", "CD8 T Effector", `Cell Type`))) %>% 
+  filter(`Cell Type` %in% c("CD4 T Exhausted", "CD4 T Memory", "CD4 T Naive", "CD8 T Memory",
+                            "CD8 T Exhausted", "CD8 T Effector", "CD8 T Naive", "T Regulatory")) %>%
+  group_by(`Cell Type`, Sample) %>% summarise(Shannon_Entropy = entropy::entropy(table(TCR_clonotype_id))) %>% 
+  mutate("Condition" = sapply(strsplit(Sample, "_"), function(x) paste(x[1], x[2], sep="_"))) %>%
+  mutate(Condition = factor(Condition, levels=c("WT_ISO", "WT_PD1", "TET2_ISO", "TET2_PD1")))
+
+TCR_clonotype_PD1 <- ggboxplot(TCR_clonotypes %>% filter(`Cell Type` %in% c("CD8 T Exhausted", "CD8 T Memory")),
+                               "Cell Type", "Shannon_Entropy", xlab="", ylab="Shannon Diversity Index", color="Cell Type",
+          font.x=19, font.y=19, font.legend=17, font.tickslab=16, order=c("CD8 T Exhausted", "CD8 T Memory")) +
+  geom_quasirandom(aes(color=`Cell Type`), width=0.2) +
+  theme(legend.key=element_blank(), legend.title=element_text(size = 15), legend.text=element_text(size=13),
+        legend.key.size=unit(0.5, "cm"), axis.title.y = element_text(margin = margin(r=10)), strip.text = element_text(size = 15)) +
+  stat_compare_means(method="t.test", comparisons=list(c("CD8 T Exhausted", "CD8 T Memory")), size=5, tip.length=0.01, label.y=3.7) +
+  facet_wrap(~`Condition`, nrow=1, ncol=4) + scale_x_discrete(labels = function(x) str_wrap(x, width = 5)) +
+  scale_color_manual(values=c("CD8 T Exhausted"="#E41A1C", "CD8 T Memory"="#377EB8"))
+
+
+(TCR_clonotype_PD1 + theme(legend.position="none")) %>% ggsave("May 5 Figures/3D.svg", ., width=11, height=7)
+
+```
+
+###### FIGURE 3E ##############################
+
+```{r}
+milo_data <- fread("Data/MILO/TET2_Suraj_Myeloid_composition.csv") %>% column_to_rownames("index_cell") %>%
+  mutate("nhood_annotation" = ifelse(nhood_annotation == "UK Macrophages", "Undefined Macrophages", 
+                                     ifelse(nhood_annotation == "UK Monocytes", "Undefined Monocytes", nhood_annotation))) %>%
+  mutate("broad_celltypes" = ifelse(str_detect(`nhood_annotation`, "Mac"), "Macrophages",
+                                    ifelse(str_detect(`nhood_annotation`, "MDSC"), "MDSCs",
+                                           ifelse(str_detect(`nhood_annotation`, "Dendritic"), "Dendritic Cells",
+                                                  ifelse(str_detect(`nhood_annotation`, "Mono"), "Monocytes", 
+                                                         ifelse(str_detect(`nhood_annotation`, "Mast"), "Mast", `nhood_annotation`)))))) %>%
+  group_by(nhood_annotation) %>% filter(n() >= 2) %>% ungroup() %>%
+  mutate(broad_celltypes = factor(broad_celltypes, levels=c("Mast", "Dendritic Cells", "MDSCs", "Monocytes", "Macrophages")))
+
+milo_plot <- milo_data %>%
+  ggplot(aes(x = reorder(nhood_annotation, logFC), y = logFC, fill = Genotype)) + 
+  geom_boxplot(outlier.size=0) + ggbeeswarm::geom_quasirandom(dodge.width=0.5, size=0.25) + 
+  ggpubr::theme_pubr(legend = 'right') +  xlab(element_blank()) + ylab('LogFC (Neighbourhood Abundance)') + 
+  geom_hline(yintercept=0, lty=1) +  scale_fill_brewer(palette='Set1') +
+  theme(axis.text.x = element_text(angle=90, hjust=1, vjust=0.5, size=12)) + 
+  ggpubr::stat_compare_means(label='p.signif', size=7, label.y=2.9) + facet_grid(~broad_celltypes, scales = 'free_x', space = "free_x") + 
+  ylim(-3, 3) + theme(axis.text.y=element_text(size=20), axis.title.y=element_text(size=20), axis.text.x=element_text(size=20), strip.text=element_text(size=18)) +
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 23)) + scale_fill_manual(values = c("WildType" = "#333333", "TET2" = "red"))
+
+(milo_plot + theme(legend.position="none")) %>% ggsave("May 5 Figures/3E.svg", ., width=15, height=8)
+```
+
+
+###### FIGURE 3F ##############################
+
+```{r}
+mono_tet2pd1_gsva <- fread("Data/Pathways/sigGSEA_byBroadCellTypemono_TET2_vs_WT_PD1mice.csv") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " ")) %>% mutate("Geneset" = "Insert Geneset Name") %>%
+  mutate(pathway = str_to_title(tolower(pathway))) %>% mutate(pathway = fct_reorder(pathway, NES, .fun = max))
+
+mono_tet2_pd1_gsvaPlot <- mono_tet2pd1_gsva %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(padj), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(0, 2.3), breaks = c(0, 0.6, 1.2, 1.8, 2.4)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(0, max(-log10(mono_tet2pd1_gsva$padj), na.rm = TRUE)), 
+                    breaks = c(0, 0.6, 1.2, 1.8, 2.4), 
+                    labels = c("0", "0.6", "1.2", "1.8", "2.4")) +
+  scale_color_gradient(low = "#72a0d6", high = "#1e3f66")
+
+(mono_tet2_pd1_gsvaPlot + theme(legend.position="none")) %>% ggsave("May 5 Figures/3F.svg", ., width=5, height=5)
+```
+
+
+###### FIGURE 3G ##############################
+
+```{r}
+MC38_TILs_TET2PD1@meta.data <- MC38_TILs_TET2PD1@meta.data %>% dplyr::rename("CellType" = "Cell Type")
+CD8T_exhausted <- subset(MC38_TILs_TET2PD1, subset = `CellType` %in% c("CD8 T Exhausted"))
+
+genes_to_plot <- c("Itgb1", "Igfbp7", "Ccr7", "Xcl1", "Tcf7", "Dapl1", "Cd83")
+exp_mat <- as.matrix(CD8T_exhausted[["RNA"]]@data[genes_to_plot,])
+meta <- CD8T_exhausted@meta.data %>% select(Condition) %>% bind_cols(., as.data.frame(t(exp_mat))) %>% 
+  pivot_longer(., -Condition, names_to="Gene", values_to="Expression")
+meta_summary <- meta %>% group_by(Condition, Gene) %>% summarise(Avg = mean(Expression), Pct = sum(Expression > 0) / length(Expression) * 100)
+
+CD8T_exhausted@meta.data %>% write.csv("CD8T_exhausted_metadata.csv")
+CD8T_exhausted@assays$RNA@counts %>% write.csv("CD8T_exhausted_counts.csv")
+
+CD8T_dotplot <- ggplot(meta_summary, aes(y=factor(Condition, levels=c("TET2_PD1", "TET2_ISO", "WT_PD1", "WT_ISO")),
+                                            x=factor(Gene, levels=c("Itgb1", "Igfbp7", "Ccr7", "Xcl1", "Tcf7", "Dapl1", "Cd83")))) +
+  geom_point(aes(fill = Avg, size = Pct), color="black", shape=21) + scale_size("% detected", range = c(0,10)) +
+  scale_fill_gradientn(colours = viridisLite::mako(100),
+                       guide = guide_colorbar(ticks.colour = "black", frame.colour = "black"),
+                       name = "Average\nExpression") + xlab("") + ylab("") + theme_bw() +
+  theme(axis.text.y = element_text(size=14, color="black"),
+        axis.text.x = element_text(size=16, angle=45, hjust=1, color="black"), axis.title = element_text(size=18))
+```
+
+
+### double check these
+
+```{r}
+Fig4I <- fread("Barplots_Rob_May25/CD8T_Fig4I.csv") %>% dplyr::rename("pathway"="NAME") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " ")) %>% mutate("Geneset" = "Insert Geneset Name") %>%
+  mutate(pathway = fct_reorder(pathway, NES, .fun = max))
+Fig4I <- Fig4I %>% mutate(`FDR.q.val` = ifelse(`FDR.q.val` == 0, 0.000001, `FDR.q.val`)) %>% dplyr::rename("FDR_Q_Val" = "FDR.q.val")
+
+Fig4I_gsvaPlot <- Fig4I %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(FDR_Q_Val), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(0, 3.3), breaks = c(0, 0.6, 1.2, 1.8, 2.4, 3)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(0, max(-log10(Fig4I$FDR_Q_Val), na.rm = TRUE)), 
+                    breaks = c(1.3, 1.8, 2.3, 2.8, 3.3), 
+                    labels = c("1.3", "1.8", "2.3", "2.8", "3.3")) +
+  scale_color_gradient(low = "#72a0d6", high = "#1e3f66")
+
+(Fig4I_gsvaPlot) %>% ggsave("Barplots_Rob_May25/Fig4I.svg", ., width=8, height=5)
+```
+
+```{r}
+Fig4G <- fread("Barplots_Rob_May25/Fig4G_mutantmonocytes.txt") %>% dplyr::rename("pathway"="NAME") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " ")) %>% mutate("Geneset" = "Insert Geneset Name") %>%
+  mutate(pathway = fct_reorder(pathway, NES, .fun = max))
+Fig4G <- Fig4G %>% mutate(`FDR q-val` = ifelse(`FDR q-val` == 0, 0.000001, `FDR q-val`)) %>% dplyr::rename("FDR_Q_Val" = "FDR q-val")
+
+Fig4I_gsvaPlot <- Fig4G %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(FDR_Q_Val), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(0, 3.3), breaks = c(0, 0.7, 1.4, 2.1, 2.8, 3.5)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(0, max(-log10(Fig4G$FDR_Q_Val), na.rm = TRUE)), 
+                    breaks = c(1.3, 1.8, 2.3, 2.8, 3.3), 
+                    labels = c("1.3", "1.8", "2.3", "2.8", "3.3")) +
+  scale_color_gradient(low = "#72a0d6", high = "#1e3f66")
+
+(Fig4I_gsvaPlot) %>% ggsave("Barplots_Rob_May25/Fig4G.svg", ., width=9, height=5)
+```
+
+```{r}
+reactometop10_TET2CH_melanoma <- fread("Barplots_Rob_May25/reactometop10_TET2CH_melanoma.csv") %>% dplyr::rename("pathway"="NAME") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " ")) %>% mutate("Geneset" = "Insert Geneset Name") %>%
+  mutate(pathway = fct_reorder(pathway, NES, .fun = max))
+reactometop10_TET2CH_melanoma <- reactometop10_TET2CH_melanoma %>% mutate(`FDR.q.val` = ifelse(`FDR.q.val` == 0, 0.000001, `FDR.q.val`)) %>%
+  dplyr::rename("FDR_Q_Val" = "FDR.q.val")
+
+reactometop10_TET2CH_melanoma_gsvaPlot <- reactometop10_TET2CH_melanoma %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(FDR_Q_Val), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 45)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(0, 2.3), breaks = c(0, 0.5, 1, 1.5, 2, 2.5)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(0, max(-log10(reactometop10_TET2CH_melanoma$FDR_Q_Val), na.rm = TRUE)), 
+                    breaks = c(1.3, 1.8, 2.3, 2.8, 3.3), 
+                    labels = c("1.3", "1.8", "2.3", "2.8", "3.3")) +
+  scale_color_gradient(low = "#72a0d6", high = "#1e3f66")
+
+(reactometop10_TET2CH_melanoma_gsvaPlot) %>% ggsave("Barplots_Rob_May25/reactometop10_TET2CH_melanoma.svg", ., width=9, height=6)
+```
+
+```{r}
+SFig4G <- fread("Barplots_Rob_May25/mousemonoHumanMelanomaGSEA_SFig4G.txt") %>% dplyr::rename("pathway"="NAME") %>%
+  mutate(pathway = stringr::str_replace_all(pathway, "_", " ")) %>% mutate("Geneset" = "Insert Geneset Name") %>%
+  mutate(pathway = fct_reorder(pathway, NES, .fun = max))
+SFig4G <- SFig4G %>% mutate(`FDR q-val` = ifelse(`FDR q-val` == 0, 0.000001, `FDR q-val`)) %>% dplyr::rename("FDR_Q_Val" = "FDR q-val")
+
+SFig4G_gsvaPlot <- SFig4G %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(FDR_Q_Val), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(-1.7, 2.4), breaks = c(-1.6, -0.8, 0, 0.8, 1.6, 2.4)) +
+  scale_color_gradient2(low = "#b2182b", mid = "white", high = "#2166ac", midpoint = 0)
+
+(SFig4G_gsvaPlot) %>% ggsave("Barplots_Rob_May25/SFig4G.svg", ., width=8, height=5)
+```
+
+
+```{r}
+FigS4H <- fread("Barplots_Rob_May25/HSCiM_by_celltype.csv") %>% dplyr::rename("pathway"="Cell_Type") %>%
+  mutate(pathway = fct_reorder(pathway, NES, .fun = max)) %>% dplyr::rename("FDR_Q_Val" = "FDR.q.val")
+
+Fig4I_gsvaPlot <- FigS4H %>%
+  ggplot(aes(x=NES, y=pathway, size=-log10(FDR_Q_Val), color=NES)) +theme_pubr(legend = "right") +
+  geom_segment(aes(x=0, xend=NES, y=pathway, yend=pathway),  size=0.25) + geom_point() +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(y = NULL, colour = "NES")+scale_size(limits = c(0, 11), range = c(1,12)) + scale_y_discrete(labels = function(x) str_wrap(x, width = 32)) +
+  theme(axis.text = element_text(size = 12)) +
+  scale_x_continuous(limits = c(0, 4.7), breaks = c(0, 1, 2, 3, 4, 5)) +
+  scale_fill_gradient(low = "#72a0d6", high = "#1e3f66", 
+                    limits = c(0, max(-log10(FigS4H$FDR_Q_Val), na.rm = TRUE)), 
+                    breaks = c(1, 2, 3, 4, 5), 
+                    labels = c("1", "2", "3", "4", "5")) +
+  scale_color_gradient(low = "#72a0d6", high = "#1e3f66")
+
+(Fig4I_gsvaPlot) %>% ggsave("Barplots_Rob_May25/FigS4H.svg", ., width=6, height=5)
+```
+
